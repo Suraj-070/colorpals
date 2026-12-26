@@ -1,0 +1,705 @@
+import { toast } from '../ui/feedback'
+import { drawStroke } from '../drawing/brush'
+import { createWet } from '../drawing/wet'
+import type { Regions } from '../drawing/regions'
+import type { Point, Stroke } from '../drawing/types'
+import type { LiveMessage, Session } from '../room/session'
+import { LINE, PAGE_H as SHEET_H, PAGE_W as SHEET_W, type Sheet } from '../pages/pages'
+import { loadArtwork, saveArtwork } from '../storage/db'
+
+const RES = 2 // paint bitmap pixels per page pixel
+const UNDO_LIMIT = 30
+const ROOM_UNDO_LIMIT = 150 // everyone's strokes together; must match the server
+
+export interface Options {
+  tool: Exclude<Stroke['tool'], 'clear'> | 'eyedropper'
+  color: string
+  size: number
+  opacity: number
+  smoothing: number
+  inside: boolean
+  variant?: string // Pro mode: which pencil or brush
+  color2?: string // gradient bottom colour
+  shape?: string // stickers and pattern
+  angle?: number
+  locked?: boolean // the room host stopped painting; zoom and pan still work
+}
+
+const offscreen = (w: number, h: number) => {
+  const canvas = document.createElement('canvas')
+  canvas.width = w
+  canvas.height = h
+  return canvas.getContext('2d', { willReadFrequently: false })!
+}
+
+/** Owns all drawing state, so painting never re-renders React. */
+export function createEngine(
+  paint: HTMLCanvasElement,
+  live: HTMLCanvasElement,
+  lines: HTMLCanvasElement,
+  page: Sheet,
+  options: { current: Options },
+  onHistory: (state: { undo: boolean; redo: boolean }, painted?: string) => void,
+  onEyedrop: (color: string) => void,
+  shared?: { session: Session; canvas: HTMLCanvasElement },
+  onReady?: () => void,
+) {
+  const room = shared?.session
+  const othersCtx = shared?.canvas.getContext('2d')
+  const ghost = offscreen(1, 1) // one other person's stroke at a time, screen size
+  const others = new Map<string, { name: string; stroke: Stroke | null; cursor?: [number, number] }>()
+  const pending = new Set<string>() // my strokes the server has not ordered yet
+  let me = 'local'
+  let sent = { at: 0, points: 0 }
+  const PAGE_W = page.width ?? SHEET_W
+  const PAGE_H = page.height ?? SHEET_H
+  let photo: ImageBitmap | null = null
+  let outline: ImageBitmap | null = null
+  const paintCtx = paint.getContext('2d')!
+  const liveCtx = live.getContext('2d')!
+  const lineCtx = lines.getContext('2d')!
+  const bitmap = offscreen(PAGE_W * RES, PAGE_H * RES) // all finished paint
+  const scratch = offscreen(PAGE_W * RES, PAGE_H * RES)
+  const paths = page.paths.map((d) => new Path2D(d))
+  const strokes: Stroke[] = []
+  const undone: Stroke[] = []
+  const base = offscreen(PAGE_W * RES, PAGE_H * RES) // strokes too old to undo
+  let baked = 0 // how many strokes are in base
+  let active: { pointerId: number; pointerType: string; stroke: Stroke } | null = null
+  let regions: Regions | null = null
+  let mask: { label: number; canvas: HTMLCanvasElement } | null = null
+  let picking: { pointerId: number; x: number; y: number } | null = null
+
+  // screen = page * scale + (x, y)
+  const view = { scale: 1, x: 0, y: 0 }
+  let fit = 1
+  let dpr = 1
+  const touches = new Map<number, { x: number; y: number }>()
+  let pinch: { x: number; y: number; dist: number } | null = null
+  let locked = false // after a pinch, no drawing until every finger lifts
+  let frame = 0
+  let viewFrame = 0
+  let liveTimer = 0
+
+  const drawLines = (ctx: CanvasRenderingContext2D) => {
+    ctx.strokeStyle = '#111'
+    ctx.lineWidth = LINE
+    ctx.lineJoin = 'round'
+    ctx.lineCap = 'butt'
+    paths.forEach((path) => ctx.stroke(path))
+    if (outline) ctx.drawImage(outline, 0, 0, PAGE_W, PAGE_H)
+  }
+
+  const worker = new Worker(new URL('../drawing/regions.worker.ts', import.meta.url), { type: 'module' })
+  let destroyed = false
+  worker.onmessage = async (e: MessageEvent<Regions>) => {
+    const art = room ? undefined : await loadArtwork(page.id).catch(() => undefined)
+    const image = art?.base ? await createImageBitmap(art.base) : null
+    const picture = page.photo ? await createImageBitmap(page.photo) : null
+    if (destroyed) return
+    photo = picture
+    regions = e.data // painting stays blocked until saved work is back
+    room?.attach({ reset, receive, remove, live: onLive, left: onLeft })
+    onReady?.()
+    if (!art) return renderView()
+    if (image) base.drawImage(image, 0, 0)
+    bitmap.drawImage(base.canvas, 0, 0)
+    baseBlob = art.base
+    for (const stroke of art.strokes) {
+      paintStroke(bitmap, stroke)
+      strokes.push(stroke)
+    }
+    renderView()
+    report()
+  }
+
+  // Makes the white of a generated drawing see-through, leaving only its lines.
+  const inkOnly = async (url: string) => {
+    const response = await fetch(url)
+    if (!response.ok) throw new Error(`No picture at ${url}`)
+    const picture = await createImageBitmap(await response.blob())
+    const ctx = offscreen(PAGE_W, PAGE_H)
+    ctx.drawImage(picture, 0, 0, PAGE_W, PAGE_H)
+    picture.close()
+    const data = ctx.getImageData(0, 0, PAGE_W, PAGE_H)
+    const px = data.data
+    for (let i = 0; i < px.length; i += 4) {
+      const light = (px[i] + px[i + 1] + px[i + 2]) / 3
+      px[i + 3] = Math.max(0, Math.min(255, (210 - light) * 4)) // solid below 146, clear above 210
+      px[i] = px[i + 1] = px[i + 2] = 17
+    }
+    ctx.putImageData(data, 0, 0)
+    return createImageBitmap(ctx.canvas)
+  }
+
+  // Find the regions once per page, off the main thread.
+  const findLines = async () => {
+    const image = page.image ? await inkOnly(page.image) : page.outline ? await createImageBitmap(page.outline) : null
+    if (destroyed) return
+    outline = image
+    const source = offscreen(PAGE_W, PAGE_H)
+    drawLines(source)
+    const rgba = source.getImageData(0, 0, PAGE_W, PAGE_H).data
+    const alpha = new Uint8Array(PAGE_W * PAGE_H)
+    for (let i = 0; i < alpha.length; i++) alpha[i] = rgba[i * 4 + 3]
+    worker.postMessage({ alpha, w: PAGE_W, h: PAGE_H })
+  }
+  findLines().catch((error) => {
+    console.warn('Could not load line art', error)
+    toast('Could not open this page. Go back and try again.')
+  })
+
+  const regionMask = (label: number) => {
+    if (mask?.label === label) return mask.canvas
+    const [x0, y0, x1, y1] = regions!.boxes[label]
+    const ctx = offscreen(x1 - x0, y1 - y0)
+    const image = ctx.createImageData(x1 - x0, y1 - y0)
+    for (let y = y0; y < y1; y++)
+      for (let x = x0; x < x1; x++)
+        if (regions!.labels[y * PAGE_W + x] === label) image.data[((y - y0) * (x1 - x0) + x - x0) * 4 + 3] = 255
+    ctx.putImageData(image, 0, 0)
+    mask = { label, canvas: ctx.canvas }
+    return ctx.canvas
+  }
+
+  /** Keep only what falls inside the region. ctx must be in page coordinates. */
+  const clip = (ctx: CanvasRenderingContext2D, label: number) => {
+    const [x0, y0] = regions!.boxes[label]
+    ctx.globalCompositeOperation = 'destination-in'
+    ctx.globalAlpha = 1
+    ctx.drawImage(regionMask(label), x0, y0)
+    ctx.globalCompositeOperation = 'source-over'
+  }
+
+  const clear = (ctx: CanvasRenderingContext2D) => {
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height)
+  }
+
+  const applyView = (ctx: CanvasRenderingContext2D) => {
+    const k = dpr * view.scale
+    ctx.setTransform(k, 0, 0, k, dpr * view.x, dpr * view.y)
+  }
+
+  const paintStroke = (target: CanvasRenderingContext2D, stroke: Stroke) => {
+    if (stroke.tool === 'clear') return clear(target)
+    clear(scratch)
+    scratch.setTransform(RES, 0, 0, RES, 0, 0)
+    scratch.globalAlpha = 1
+    if (stroke.tool === 'fill') {
+      scratch.fillStyle = stroke.color
+      scratch.fillRect(0, 0, PAGE_W, PAGE_H)
+    } else if (stroke.tool === 'gradient') {
+      // Top to bottom of the shape that was tapped.
+      const box = stroke.regionClip ? regions!.boxes[stroke.regionClip] : [0, 0, PAGE_W, PAGE_H]
+      const blend = scratch.createLinearGradient(0, box[1], 0, box[3])
+      blend.addColorStop(0, stroke.color)
+      blend.addColorStop(1, stroke.color2 ?? stroke.color)
+      scratch.fillStyle = blend
+      scratch.fillRect(0, 0, PAGE_W, PAGE_H)
+    } else drawStroke(scratch, stroke, true)
+    if (stroke.regionClip) clip(scratch, stroke.regionClip)
+    target.globalAlpha = stroke.opacity
+    // Marker ink darkens whatever is already under it.
+    target.globalCompositeOperation =
+      stroke.tool === 'marker' || stroke.tool === 'watercolor' ? 'multiply' : stroke.tool === 'eraser' ? 'destination-out' : 'source-over'
+    target.drawImage(scratch.canvas, 0, 0)
+  }
+
+  const report = (painted?: string) =>
+    onHistory({ undo: room ? strokes.slice(baked).some((s) => s.userId === me) : strokes.length > baked, redo: undone.length > 0 }, painted)
+
+  const bake = () => {
+    const limit = room ? ROOM_UNDO_LIMIT : UNDO_LIMIT
+    while (strokes.length - baked > limit && !pending.has(strokes[baked].id)) {
+      paintStroke(base, strokes[baked++])
+      baseBlob = undefined // needs encoding again
+    }
+  }
+
+  // Start from base and replay the recent strokes.
+  const rebuild = () => {
+    wet.clear()
+    clear(bitmap)
+    bitmap.globalAlpha = 1
+    bitmap.globalCompositeOperation = 'source-over'
+    bitmap.drawImage(base.canvas, 0, 0)
+    for (let i = baked; i < strokes.length; i++) paintStroke(bitmap, strokes[i])
+    renderView()
+  }
+
+  const add = (stroke: Stroke, fresh = false) => {
+    paintStroke(bitmap, stroke)
+    if (stroke.tool === 'clear') wet.clear()
+    else {
+      wet.cover(scratch.canvas)
+      if (fresh) wet.start(stroke, scratch.canvas)
+    }
+    strokes.push(stroke)
+    bake()
+  }
+
+  // Undefined means base changed since it was last encoded.
+  let baseBlob: Blob | null | undefined = null
+  let saving = Promise.resolve()
+  const save = () => {
+    if (room) return // the server holds room paintings
+    // Capture both now, so the saved pair always matches.
+    const recent = strokes.slice(baked)
+    const encoded =
+      baseBlob !== undefined
+        ? Promise.resolve(baseBlob)
+        : new Promise<Blob | null>((resolve) => base.canvas.toBlob(resolve))
+    const at = baked
+    saving = saving
+      .then(async () => {
+        const blob = await encoded
+        if (at === baked) baseBlob = blob
+        await saveArtwork(page.id, { base: blob, strokes: recent })
+      })
+      .catch((error) => console.warn('Autosave failed', error))
+  }
+
+  const commit = (stroke: Stroke) => {
+    if (room) pending.add(stroke.id)
+    add(stroke, true)
+    room?.commit(stroke)
+    undone.length = 0
+    save()
+    report(stroke.tool === 'eraser' || stroke.tool === 'clear' ? undefined : stroke.color)
+  }
+
+  const undo = () => {
+    if (active || options.current.locked) return
+    if (room) return room.undo() // comes back through remove()
+    if (strokes.length <= baked) return
+    undone.push(strokes.pop()!)
+    rebuild()
+    save()
+    report()
+  }
+
+  const redo = () => {
+    if (active || options.current.locked || !undone.length) return
+    // In a room it goes back on top, as a new action.
+    const stroke = undone.pop()!
+    if (room) {
+      const again = { ...stroke, id: newId(), order: null }
+      pending.add(again.id)
+      add(again)
+      room.commit(again)
+    } else add(stroke, true)
+    renderView()
+    save()
+    report()
+  }
+
+  const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+
+  const clearPage = () => {
+    if (room || active || !regions) return
+    commit({ id: newId(), userId: me, tool: 'clear', color: '', size: 0, opacity: 1, points: [], seed: 0, hasPressure: false, regionClip: null, order: null })
+    renderView()
+  }
+
+  const renderLive = () => {
+    frame = 0
+    clear(liveCtx)
+    if (!active) return
+    applyView(liveCtx)
+    liveCtx.globalAlpha = 1 // opacity is on the canvas, so the preview matches the result
+    preview(liveCtx, active.stroke)
+    // Keep drying even while the finger rests.
+    clearTimeout(liveTimer)
+    if (wet.live(liveCtx, active.stroke)) liveTimer = window.setTimeout(schedule, 50)
+  }
+
+  const preview = (ctx: CanvasRenderingContext2D, stroke: Stroke) => {
+    drawStroke(ctx, stroke, false)
+    if (stroke.regionClip) clip(ctx, stroke.regionClip)
+    // Over a photo, erasing previews the photo itself instead of white.
+    if (photo && stroke.tool === 'eraser') {
+      ctx.globalCompositeOperation = 'source-in'
+      ctx.drawImage(photo, 0, 0, PAGE_W, PAGE_H)
+      ctx.globalCompositeOperation = 'source-over'
+    }
+  }
+
+  const renderOthers = () => {
+    if (!othersCtx) return
+    clear(othersCtx)
+    for (const { name, stroke, cursor } of others.values()) {
+      if (stroke && stroke.tool !== 'fill' && stroke.tool !== 'gradient') {
+        clear(ghost)
+        applyView(ghost)
+        ghost.globalAlpha = 1
+        preview(ghost, stroke)
+        othersCtx.setTransform(1, 0, 0, 1, 0, 0)
+        othersCtx.globalAlpha = stroke.opacity
+        othersCtx.drawImage(ghost.canvas, 0, 0)
+      }
+      if (!cursor) continue
+      const x = cursor[0] * view.scale + view.x
+      const y = cursor[1] * view.scale + view.y
+      othersCtx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      othersCtx.globalAlpha = 1
+      othersCtx.fillStyle = '#111'
+      othersCtx.beginPath()
+      othersCtx.arc(x, y, 4, 0, Math.PI * 2)
+      othersCtx.fill()
+      othersCtx.font = '12px system-ui, sans-serif'
+      othersCtx.fillText(name, x + 8, y - 6)
+    }
+  }
+
+  // Devices can number regions differently, so find it again from the first point.
+  const localise = (stroke: Stroke): Stroke => {
+    if (stroke.regionClip == null) return stroke
+    const [x, y] = stroke.points[0]
+    return { ...stroke, regionClip: regions!.labels[Math.floor(y) * PAGE_W + Math.floor(x)] || null }
+  }
+
+  const reset = (list: Stroke[], userId: string) => {
+    me = userId
+    const have = new Set(list.map((s) => s.id))
+    const unsent = strokes.filter((s) => pending.has(s.id) && !have.has(s.id))
+    pending.clear()
+    strokes.length = 0
+    baked = 0
+    clear(base)
+    clear(bitmap)
+    others.clear()
+    for (const stroke of list) add(localise(stroke))
+    for (const stroke of unsent) {
+      pending.add(stroke.id)
+      add({ ...stroke, userId })
+      room!.commit(stroke)
+    }
+    rebuild()
+    report()
+  }
+
+  // Strokes arrive in server order. Mine that are still pending stay on top.
+  const receive = (stroke: Stroke) => {
+    const theirs = others.get(stroke.userId)
+    if (theirs && theirs.stroke?.id === stroke.id) theirs.stroke = null
+    if (pending.delete(stroke.id)) bake()
+    else if (!strokes.some((s) => s.id === stroke.id)) {
+      if (pending.size) {
+        strokes.splice(strokes.length - pending.size, 0, localise(stroke))
+        rebuild()
+      } else {
+        add(localise(stroke), true)
+        renderView()
+      }
+    }
+    renderOthers()
+    report()
+  }
+
+  const remove = (id: string) => {
+    pending.delete(id) // refused while locked
+    const i = strokes.findIndex((s) => s.id === id)
+    if (i < baked) return
+    const [gone] = strokes.splice(i, 1)
+    if (gone.userId === me) undone.push(gone)
+    rebuild()
+    report()
+  }
+
+  const onLive = ({ userId, name, stroke, from, points, cursor, cancel }: LiveMessage & { userId: string; name: string }) => {
+    const them = others.get(userId) ?? { name, stroke: null }
+    others.set(userId, them)
+    if (cursor) them.cursor = cursor
+    if (cancel) them.stroke = null
+    else if (stroke && points?.length) {
+      if (from === 0) them.stroke = localise({ ...stroke, userId, points: [...points] })
+      else if (them.stroke?.id === stroke.id && them.stroke.points.length === from) them.stroke.points.push(...points)
+    }
+    renderOthers()
+  }
+
+  const onLeft = (userId: string) => {
+    others.delete(userId)
+    renderOthers()
+  }
+
+  // At most 20 messages a second: new points of my stroke, and where I am.
+  const share = (cursor: [number, number]) => {
+    const now = performance.now()
+    if (!room || now - sent.at < 50) return
+    if (!active || active.stroke.tool === 'sticker') room.live({ cursor })
+    else {
+      const { points, ...stroke } = active.stroke
+      room.live({ cursor, stroke, from: sent.points, points: points.slice(sent.points) })
+      sent.points = points.length
+    }
+    sent.at = now
+  }
+
+  const schedule = () => {
+    frame ||= requestAnimationFrame(renderLive)
+  }
+
+  const renderPaint = () => {
+    clear(paintCtx)
+    applyView(paintCtx)
+    paintCtx.fillStyle = '#fff'
+    paintCtx.fillRect(0, 0, PAGE_W, PAGE_H)
+    if (photo) paintCtx.drawImage(photo, 0, 0, PAGE_W, PAGE_H)
+    paintCtx.drawImage(bitmap.canvas, 0, 0, PAGE_W, PAGE_H)
+    wet.draw(paintCtx)
+  }
+
+  const wet = createWet(RES, PAGE_W, PAGE_H, renderPaint)
+
+  const renderView = () => {
+    viewFrame = 0
+    renderPaint()
+    clear(lineCtx)
+    applyView(lineCtx)
+    drawLines(lineCtx)
+    schedule()
+    renderOthers()
+  }
+
+  const scheduleView = () => {
+    viewFrame ||= requestAnimationFrame(renderView)
+  }
+
+  const setView = (scale: number, x: number, y: number) => {
+    const { width, height } = paint.getBoundingClientRect()
+    // Centre the page when it is smaller than the screen, otherwise keep the screen covered.
+    const bound = (pos: number, screen: number, size: number) =>
+      size <= screen ? (screen - size) / 2 : Math.min(0, Math.max(screen - size, pos))
+    view.scale = scale
+    view.x = bound(x, width, PAGE_W * scale)
+    view.y = bound(y, height, PAGE_H * scale)
+    scheduleView()
+  }
+
+  /** Zoom around `from`, moving that spot to `to`. */
+  const zoom = (factor: number, from: { x: number; y: number }, to = from) => {
+    const scale = Math.min(fit * 6, Math.max(fit, view.scale * factor))
+    const k = scale / view.scale
+    setView(scale, to.x - (from.x - view.x) * k, to.y - (from.y - view.y) * k)
+  }
+
+  const resize = () => {
+    const { width, height } = paint.getBoundingClientRect()
+    dpr = Math.min(window.devicePixelRatio || 1, 2)
+    for (const canvas of [paint, live, lines, ghost.canvas, ...(shared ? [shared.canvas] : [])]) {
+      canvas.width = Math.round(width * dpr)
+      canvas.height = Math.round(height * dpr)
+    }
+    const zoomed = view.scale / fit
+    fit = Math.min(width / PAGE_W, height / PAGE_H)
+    setView(fit * zoomed, view.x, view.y)
+  }
+
+  const local = (e: { clientX: number; clientY: number }) => {
+    const rect = live.getBoundingClientRect()
+    return { x: e.clientX - rect.left, y: e.clientY - rect.top }
+  }
+
+  const toPoint = (e: PointerEvent): Point => {
+    const p = local(e)
+    const tilt = Math.min(1, Math.max(Math.abs(e.tiltX), Math.abs(e.tiltY)) / 75)
+    return [(p.x - view.x) / view.scale, (p.y - view.y) / view.scale, e.pressure || 0.5, e.timeStamp, tilt]
+  }
+
+  const pinchState = () => {
+    const [a, b] = [...touches.values()]
+    return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, dist: Math.hypot(a.x - b.x, a.y - b.y) || 1 }
+  }
+
+  // Most solid pixel nearby (grain leaves holes), as it looks on the paper or photo.
+  const sample = (x: number, y: number) => {
+    const { data } = bitmap.getImageData(Math.max(0, x * RES - 4), Math.max(0, y * RES - 4), 9, 9)
+    let best = 0
+    for (let i = 4; i < data.length; i += 4) if (data[i + 3] > data[best + 3]) best = i
+    const a = data[best + 3] / 255
+    const under = [255, 255, 255]
+    if (photo) {
+      const dot = offscreen(1, 1)
+      const k = photo.width / PAGE_W
+      dot.drawImage(photo, x * k, y * k, 1, 1, 0, 0, 1, 1)
+      under.splice(0, 3, ...dot.getImageData(0, 0, 1, 1).data.slice(0, 3))
+    }
+    const hex = (i: number) => Math.round(data[best + i] * a + under[i] * (1 - a)).toString(16).padStart(2, '0')
+    return `#${hex(0)}${hex(1)}${hex(2)}`
+  }
+
+  const discard = () => {
+    if (active) room?.live({ cancel: true })
+    picking = null
+    active = null
+    clear(liveCtx)
+  }
+
+  const down = (e: PointerEvent) => {
+    if (e.button !== 0) return
+    e.preventDefault()
+    live.setPointerCapture(e.pointerId)
+    if (e.pointerType === 'touch') {
+      if (e.isPrimary) {
+        touches.clear()
+        locked = false
+      }
+      touches.set(e.pointerId, local(e))
+      if (active?.pointerType === 'pen') return
+      if (touches.size === 2) {
+        if (active && e.timeStamp - active.stroke.points[0][3] > 300) return
+        discard()
+        locked = true
+        pinch = pinchState()
+      }
+      if (locked || touches.size > 1) return
+    } else {
+      pinch = null
+      if (active && !(e.pointerType === 'pen' && active.pointerType === 'touch')) return
+    }
+
+    if (options.current.locked) return
+    const point = toPoint(e)
+    const [x, y] = [Math.floor(point[0]), Math.floor(point[1])]
+    if (!regions || x < 0 || y < 0 || x >= PAGE_W || y >= PAGE_H) return
+    const { tool, variant, color, color2, shape, angle, size, opacity, smoothing, inside } = options.current
+    const fills = tool === 'fill' || tool === 'gradient'
+    if (tool === 'eyedropper') {
+      picking = { pointerId: e.pointerId, x, y } // picked on lift, so a pinch picks nothing
+      return
+    }
+    const label = regions.labels[y * PAGE_W + x]
+    if (!label && tool !== 'sticker' && (inside || fills)) return
+    active = {
+      pointerId: e.pointerId,
+      pointerType: e.pointerType,
+      stroke: {
+        id: newId(),
+        userId: me,
+        tool,
+        color: tool === 'eraser' ? '#ffffff' : color, // previews as white paper
+        size,
+        opacity: tool === 'eraser' ? 1 : tool === 'marker' ? opacity * 0.85 : tool === 'watercolor' ? opacity * 0.6 : opacity,
+        ...(variant && { variant }),
+        ...(tool === 'gradient' && { color2 }),
+        ...((tool === 'sticker' || tool === 'pattern') && { shape }),
+        ...(tool === 'sticker' && { angle }),
+        smoothing,
+        points: [point],
+        seed: Math.floor(Math.random() * 2 ** 31),
+        hasPressure: e.pointerType === 'pen',
+        regionClip: tool !== 'sticker' && (fills || inside) ? label : null,
+        order: null,
+      },
+    }
+    live.style.mixBlendMode = tool === 'marker' || tool === 'watercolor' ? 'multiply' : 'normal'
+    live.style.opacity = String(active.stroke.opacity)
+    sent = { at: 0, points: 0 }
+    share([point[0], point[1]])
+    if (!fills) schedule()
+  }
+
+  const move = (e: PointerEvent) => {
+    if (touches.has(e.pointerId)) touches.set(e.pointerId, local(e))
+    if (pinch && touches.size >= 2) {
+      const next = pinchState()
+      zoom(next.dist / pinch.dist, pinch, next)
+      pinch = next
+      return
+    }
+    if (room && !active) {
+      const [x, y] = toPoint(e)
+      share([x, y])
+    }
+    if (e.pointerId !== active?.pointerId || active.stroke.tool === 'fill' || active.stroke.tool === 'gradient') return
+    if (active.stroke.tool === 'sticker') {
+      active.stroke.points = [toPoint(e)] // the sticker follows the finger until lifted
+      return schedule()
+    }
+    const samples = e.getCoalescedEvents?.() ?? []
+    for (const sample of samples.length ? samples : [e]) active.stroke.points.push(toPoint(sample))
+    const [x, y] = toPoint(e)
+    share([x, y])
+    schedule()
+  }
+
+  const release = (e: PointerEvent) => {
+    touches.delete(e.pointerId)
+    if (touches.size < 2) pinch = null
+  }
+
+  // Fill happens on lift, so a pinch never leaves a fill behind.
+  const up = (e: PointerEvent) => {
+    release(e)
+    if (e.pointerId === picking?.pointerId) {
+      onEyedrop(sample(picking.x, picking.y))
+      picking = null
+    }
+    if (e.pointerId !== active?.pointerId) return
+    commit(active.stroke)
+    active = null // finished, not cancelled
+    discard()
+    renderView()
+  }
+
+  const cancel = (e: PointerEvent) => {
+    release(e)
+    if (e.pointerId === active?.pointerId || e.pointerId === picking?.pointerId) discard()
+  }
+
+  // Trackpad pinch or Ctrl + wheel zooms; plain scroll pans.
+  const wheel = (e: WheelEvent) => {
+    e.preventDefault()
+    if (active) return
+    if (e.ctrlKey || e.metaKey) zoom(Math.exp(-e.deltaY * 0.01), local(e))
+    else setView(view.scale, view.x - e.deltaX, view.y - e.deltaY)
+  }
+
+  // iOS Safari can still scroll or show the magnifier without this.
+  const block = (e: Event) => e.preventDefault()
+
+  const events = new AbortController()
+  const on = <K extends keyof HTMLElementEventMap>(type: K, fn: (e: HTMLElementEventMap[K]) => void) =>
+    live.addEventListener(type, fn, { passive: false, signal: events.signal })
+  on('pointerdown', down)
+  on('pointermove', move)
+  on('pointerup', up)
+  on('pointercancel', cancel)
+  on('touchstart', block)
+  on('touchmove', block)
+  on('contextmenu', block)
+  on('wheel', wheel)
+
+  const observer = new ResizeObserver(resize)
+  observer.observe(paint)
+
+  const destroy = () => {
+    destroyed = true
+      wet.clear()
+      clearTimeout(liveTimer)
+    room?.detach()
+    events.abort()
+    observer.disconnect()
+    worker.terminate()
+    cancelAnimationFrame(frame)
+    cancelAnimationFrame(viewFrame)
+  }
+
+  // The picture as seen on screen, at full paint resolution.
+  const exportPNG = () => {
+    const out = offscreen(PAGE_W * RES, PAGE_H * RES)
+    out.scale(RES, RES)
+    out.fillStyle = '#fff'
+    out.fillRect(0, 0, PAGE_W, PAGE_H)
+    if (photo) out.drawImage(photo, 0, 0, PAGE_W, PAGE_H)
+    out.drawImage(bitmap.canvas, 0, 0, PAGE_W, PAGE_H)
+    drawLines(out)
+    return new Promise<Blob | null>((resolve) => out.canvas.toBlob(resolve, 'image/png'))
+  }
+
+  return { undo, redo, clear: clearPage, exportPNG, destroy, zoomLevel: () => view.scale }
+}
+
+export type Engine = ReturnType<typeof createEngine>

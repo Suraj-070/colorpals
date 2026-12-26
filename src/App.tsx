@@ -1,0 +1,146 @@
+import { useEffect, useState } from 'react'
+import { PaintCanvas } from './canvas/PaintCanvas'
+import { NotebookScreen } from './note/NotebookScreen'
+import { findPage, type Sheet } from './pages/pages'
+import { RoomScreen } from './room/RoomScreen'
+import { createRoom } from './room/session'
+import { loadPhoto } from './storage/db'
+import { ask, Feedback, Spinner, toast } from './ui/feedback'
+import { Library } from './ui/Library'
+import { Profile } from './ui/Profile'
+import { Start, type Mode } from './ui/Start'
+
+const read = (key: string) => {
+  try {
+    return localStorage.getItem(`colorpals.${key}`)
+  } catch {
+    return null
+  }
+}
+const write = (key: string, value: string) => {
+  try {
+    localStorage.setItem(`colorpals.${key}`, value)
+  } catch {
+    // private mode: keep it for this visit only
+  }
+}
+
+export function App() {
+  return (
+    <>
+      <Screens />
+      <Feedback />
+    </>
+  )
+}
+
+function Screens() {
+  const [mode, setMode] = useState(() => read('mode') as Mode | null)
+  const [pageId, setPageId] = useState(() => read('page') ?? '')
+
+  const pickMode = (next: Mode) => {
+    write('mode', next)
+    setMode(next)
+  }
+  // Screens go into history, so the phone's back button or swipe goes home instead of closing the app.
+  const open = (id: string) => {
+    write('page', id)
+    setPageId(id)
+    if (id) window.history[window.history.state?.page ? 'replaceState' : 'pushState']({ page: id }, '')
+    else if (window.history.state?.page) window.history.back()
+  }
+  useEffect(() => {
+    const saved = read('page')
+    if (saved && !window.history.state?.page) window.history.pushState({ page: saved }, '')
+    const back = () => {
+      const id: string = window.history.state?.page ?? ''
+      write('page', id)
+      setPageId(id)
+    }
+    window.addEventListener('popstate', back)
+    return () => window.removeEventListener('popstate', back)
+  }, [])
+
+  const [roomId, setRoomId] = useState(() => new URLSearchParams(window.location.search).get('room'))
+  const goTo = (room: string | null) => {
+    window.history.replaceState(window.history.state, '', room ? `?room=${room}` : window.location.pathname)
+    setRoomId(room)
+  }
+  const [sharing, setSharing] = useState(false)
+  const share = async (id = pageId) => {
+    try {
+      let picture
+      if (id.startsWith('photo-')) {
+        if (!(await ask('Share this photo? Everyone with the link will see it.', 'Share'))) return
+        const saved = await loadPhoto(id)
+        if (!saved) return
+        picture = {
+          photo: await saved.photo?.arrayBuffer(),
+          outline: await saved.outline?.arrayBuffer(),
+          width: saved.width,
+          height: saved.height,
+        }
+      }
+      setSharing(true)
+      goTo(await createRoom(id, picture))
+    } catch (error) {
+      toast((error as Error).message)
+    } finally {
+      setSharing(false)
+    }
+  }
+  const shareNotebook = async () => {
+    if (!(await ask('Start a shared notebook? It begins blank, and your own notes stay private.', 'Start'))) return
+    setSharing(true)
+    try {
+      goTo(await createRoom('notebook'))
+    } catch (error) {
+      toast((error as Error).message)
+    } finally {
+      setSharing(false)
+    }
+  }
+  const [photo, setPhoto] = useState<Sheet>()
+  const isPhoto = pageId.startsWith('photo-')
+  useEffect(() => {
+    if (!isPhoto) return
+    let stale = false
+    loadPhoto(pageId).then(
+      (saved) => !stale && (saved ? setPhoto({ id: pageId, paths: [], ...saved }) : open('')),
+      () => !stale && open(''),
+    )
+    return () => {
+      stale = true
+    }
+  }, [pageId, isPhoto])
+
+  if (!mode) return <Start onPick={pickMode} />
+  if (roomId) return <RoomScreen roomId={roomId} mode={mode} onLeave={() => goTo(null)} onMode={pickMode} />
+  if (pageId === 'profile') return <Profile onBack={() => open('')} onOpen={open} />
+  if (pageId === 'notebook') return <NotebookScreen onBack={() => open('')} onShare={shareNotebook} />
+  const page = isPhoto ? (photo?.id === pageId ? photo : undefined) : findPage(pageId)
+  if (!page && isPhoto)
+    return (
+      <main className="fixed inset-0 flex items-center justify-center bg-neutral-100">
+        <Spinner label="Opening your photo…" />
+      </main>
+    )
+  const busy = sharing && (
+    <div className="fixed inset-0 z-30 flex items-center justify-center bg-white/80">
+      <Spinner label="Creating your room…" />
+    </div>
+  )
+  if (!page)
+    return (
+      <>
+        <Library mode={mode} onOpen={open} onMode={pickMode} onShare={share} />
+        {busy}
+      </>
+    )
+  return (
+    <>
+      <PaintCanvas page={page} mode={mode} onBack={() => open('')} onMode={pickMode} onShare={() => share()} />
+      {busy}
+    </>
+  )
+}
