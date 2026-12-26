@@ -14,10 +14,24 @@ const sha = (value) => createHash('sha256').update(value).digest('hex')
 const same = (a, b) => timingSafeEqual(Buffer.from(sha(a)), Buffer.from(sha(b)))
 const hash = async (password, salt) => (await derive(password, salt, 64)).toString('hex')
 
+// What the admin sees of a user: never the password hash.
+const summary = (u) => ({ id: u._id, created: u.created, signIn: u.googleSub ? 'Google' : 'Email' })
+
 function memory() {
   const users = new Map()
   const sessions = new Map()
+  const pages = new Map()
+  const signOutAll = (id) => {
+    for (const [key, s] of sessions) if (s.user === id) sessions.delete(key)
+  }
   return {
+    listUsers: async (q) => [...users.values()].filter((u) => u._id.includes(q)).reverse().slice(0, 50).map(summary),
+    countUsers: async (since) => ({ users: users.size, newUsers: [...users.values()].filter((u) => u.created > since).length }),
+    dropSessions: async (id) => signOutAll(id),
+    listPages: async () => [...pages].map(([id, { image, ...page }]) => ({ id, ...page })),
+    pageImage: async (id) => pages.get(id)?.image,
+    savePage: async (id, fields, image) => void pages.set(id, { ...pages.get(id), ...fields, ...(image && { image, version: Date.now() }) }),
+    removePage: async (id) => void pages.delete(id),
     findUser: async (id) => users.get(id),
     addUser: async (user) => !users.has(user._id) && !!users.set(user._id, user),
     removeUser: async (id) => {
@@ -42,7 +56,19 @@ async function mongo(uri) {
   const users = db.collection('users')
   const sessions = db.collection('sessions')
   await sessions.createIndex({ expires: 1 }, { expireAfterSeconds: 0 }) // MongoDB deletes old ones
+  const pages = db.collection('pages')
   return {
+    listUsers: async (q) => {
+      const filter = q ? { _id: { $regex: q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') } } : {}
+      return (await users.find(filter).sort({ created: -1 }).limit(50).toArray()).map(summary)
+    },
+    countUsers: async (since) => ({ users: await users.countDocuments(), newUsers: await users.countDocuments({ created: { $gt: since } }) }),
+    dropSessions: async (id) => void (await sessions.deleteMany({ user: id })),
+    listPages: async () => (await pages.find({}, { projection: { image: 0 } }).toArray()).map(({ _id, ...page }) => ({ id: _id, ...page })),
+    pageImage: async (id) => (await pages.findOne({ _id: id }))?.image?.buffer,
+    savePage: async (id, fields, image) =>
+      void (await pages.updateOne({ _id: id }, { $set: { ...fields, ...(image && { image, version: Date.now() }) } }, { upsert: true })),
+    removePage: async (id) => void (await pages.deleteOne({ _id: id })),
     findUser: (id) => users.findOne({ _id: id }),
     addUser: (user) => users.insertOne(user).then(() => true, (error) => {
       if (error.code === 11000) return false // taken
@@ -122,6 +148,17 @@ export async function openAccounts(env) {
     const token = /^Bearer ([0-9a-f]{64})$/.exec(req.get('authorization') ?? '')?.[1]
     const found = token && (await db.findSession(sha(token)))
     return found ? { key: sha(token), user: found.user } : null
+  }
+
+  // Admins are named in ADMIN_EMAILS, and must use Google: email sign-up does not prove who you are.
+  const admins = (env.ADMIN_EMAILS || '').toLowerCase().split(',').map((e) => e.trim()).filter(Boolean)
+  router.db = db
+  router.unavailable = unavailable
+  router.admin = async (req) => {
+    const found = await session(req)
+    if (!found || !admins.includes(found.user)) return null
+    const user = await db.findUser(found.user)
+    return user?.googleSub && !user.hash ? found.user : null
   }
 
   router.get('/config', (_req, res) => res.json({ googleClientId: clientId }))

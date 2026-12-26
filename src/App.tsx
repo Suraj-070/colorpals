@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from 'react'
 import { PaintCanvas } from './canvas/PaintCanvas'
 import { NotebookScreen } from './note/NotebookScreen'
-import { findPage, type Sheet } from './pages/pages'
+import { findPage, pagesVersion, watchPages, type Sheet } from './pages/pages'
 import { RoomScreen } from './room/RoomScreen'
 import { createRoom } from './room/session'
 import { loadPhoto } from './storage/db'
@@ -25,16 +25,25 @@ const write = (key: string, value: string) => {
   }
 }
 
+const AdminScreen = lazy(() => import('./admin/AdminScreen'))
+
 export function App() {
   return (
     <>
-      <Screens />
+      {window.location.pathname === '/admin' ? (
+        <Suspense fallback={<Spinner label="Opening admin…" />}>
+          <AdminScreen />
+        </Suspense>
+      ) : (
+        <Screens />
+      )}
       <Feedback />
     </>
   )
 }
 
 function Screens() {
+  useSyncExternalStore(watchPages, pagesVersion)
   const [mode, setMode] = useState(() => read('mode') as Mode | null)
   const [pageId, setPageId] = useState(() => read('page') ?? '')
 

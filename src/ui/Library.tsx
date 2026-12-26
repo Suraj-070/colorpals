@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
-import { HOME_PAGES, LINE, PAGE_H, PAGE_W, PAGES, type Page } from '../pages/pages'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { HOME_PAGES, LINE, PAGE_H, PAGE_W, PAGES, pagesVersion, watchPages, type Page } from '../pages/pages'
 import { deleteArtwork, deletePhoto, loadPhoto, savedPages, savedPhotos } from '../storage/db'
 import { ask, toast } from './feedback'
 import { Icon } from './Icons'
@@ -21,7 +21,7 @@ const LEVELS = ['Any level', 'Easy', 'Medium', 'Hard']
 
 // The line art of a page, as a small picture.
 export const Art = ({ page, className }: { page: Page; className: string }) => page.image ? (
-  <img src={page.image} alt="" loading="lazy" className={`${className} aspect-[5/7] object-contain`} />
+  <img src={page.image} alt="" crossOrigin="anonymous" loading="lazy" className={`${className} aspect-[5/7] object-contain`} />
 ) : (
   <svg viewBox={`0 0 ${PAGE_W} ${PAGE_H}`} aria-hidden="true" className={className} fill="none" stroke="#111" strokeWidth={LINE * 1.5} strokeLinejoin="round">
     {page.paths.map((d, i) => <path key={i} d={d} />)}
@@ -39,6 +39,7 @@ export function Library({ mode, onOpen, onMode, onShare }: Props) {
   const pick = (id: string) => (together ? onShare(id) : onOpen(id))
   const [photos, setPhotos] = useState<{ id: string; url: string }[]>([])
   const [file, setFile] = useState<File>()
+  useSyncExternalStore(watchPages, pagesVersion) // redraw when the admin's pages arrive
   useEffect(() => {
     savedPages().then(setSaved, () => {})
   }, [])

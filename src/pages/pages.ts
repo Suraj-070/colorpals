@@ -18,7 +18,7 @@ export interface Sheet {
 
 export interface Page extends Sheet {
   title: string
-  category: 'Shapes' | 'Places' | 'Nature' | 'Animals' | 'Patterns'
+  category: string // admins can add their own
   level: 'Easy' | 'Medium' | 'Hard'
 }
 
@@ -93,9 +93,73 @@ const BUILT_IN: Page[] = [
   },
 ]
 
+/** What an admin changed about a built-in page, or a page they added. */
+export interface Change {
+  id: string
+  title: string
+  category: string
+  level: Page['level']
+  hidden?: boolean
+  added?: boolean
+  width?: number
+  height?: number
+  version?: number
+}
+
+const ORIGINAL = [...GENERATED, ...BUILT_IN]
 // The home page shows the generated pictures once there are any.
-export const HOME_PAGES = GENERATED.length ? GENERATED : BUILT_IN
-// Everything that can be opened, so older paintings stay reachable.
-export const PAGES = [...GENERATED, ...BUILT_IN]
+const SHOWN = GENERATED.length ? GENERATED : BUILT_IN
+const API = `${import.meta.env.VITE_SERVER_URL ?? ''}/api`
+const KEY = 'colorpals.pages'
+
+// Both lists are changed in place, so everything holding them sees the changes.
+export const HOME_PAGES: Page[] = [...SHOWN]
+// Everything that can be opened, so older paintings and hidden pages stay reachable.
+export const PAGES: Page[] = [...ORIGINAL]
+export let changes: Change[] = []
 
 export const findPage = (id: string) => PAGES.find((p) => p.id === id)
+
+const listeners = new Set<() => void>()
+let version = 0
+export const watchPages = (changed: () => void) => {
+  listeners.add(changed)
+  return () => void listeners.delete(changed)
+}
+export const pagesVersion = () => version
+
+function apply(next: Change[]) {
+  changes = next
+  const byId = new Map(next.map((c) => [c.id, c]))
+  const change = (p: Page): Page => {
+    const c = byId.get(p.id)
+    return c ? { ...p, title: c.title, category: c.category, level: c.level } : p
+  }
+  const added = next
+    .filter((c) => c.added)
+    .map((c): Page => ({ id: c.id, title: c.title, category: c.category, level: c.level, paths: [], width: c.width, height: c.height, image: `${API}/pages/${c.id}/image?v=${c.version}` }))
+  PAGES.splice(0, PAGES.length, ...ORIGINAL.map(change), ...added)
+  HOME_PAGES.splice(0, HOME_PAGES.length, ...[...SHOWN.map(change), ...added].filter((p) => !byId.get(p.id)?.hidden))
+  version++
+  listeners.forEach((l) => l())
+}
+
+// The last list seen, so added pages open straight away and offline.
+try {
+  apply(JSON.parse(localStorage.getItem(KEY) ?? '[]'))
+} catch {
+  // nothing saved yet
+}
+
+export async function refreshPages() {
+  try {
+    const response = await fetch(`${API}/pages`, { signal: AbortSignal.timeout(15000) })
+    if (!response.ok) return
+    const { pages } = await response.json()
+    apply(pages)
+    localStorage.setItem(KEY, JSON.stringify(pages))
+  } catch {
+    // offline, or no server: keep what there is
+  }
+}
+export const pagesReady = refreshPages()

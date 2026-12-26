@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { PaintCanvas } from '../canvas/PaintCanvas'
 import { NotebookScreen } from '../note/NotebookScreen'
-import { findPage, type Sheet } from '../pages/pages'
+import { findPage, refreshPages, type Sheet } from '../pages/pages'
 import type { Mode } from '../ui/Start'
 import { createSession, type Session } from './session'
 
@@ -34,6 +34,7 @@ export function RoomScreen({ roomId, mode, onLeave, onMode }: Props) {
     setError('')
     try {
       const { pageId, picture } = await next.peek()
+      if (!picture && !findPage(pageId)) await refreshPages() // perhaps added just now
       const blob = (data: ArrayBuffer | undefined, type: string) => data && new Blob([data], { type })
       const page: Sheet | undefined = picture
         ? { id: pageId, paths: [], width: picture.width, height: picture.height, photo: blob(picture.photo, 'image/jpeg'), outline: blob(picture.outline, 'image/png') }

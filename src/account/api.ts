@@ -42,7 +42,7 @@ class Refused extends Error {
   }
 }
 
-async function call<T>(path: string, method: string, body?: object, token?: string): Promise<T> {
+export async function call<T>(path: string, method: string, body?: object, token?: string): Promise<T> {
   let response
   try {
     response = await fetch(BASE + path, {

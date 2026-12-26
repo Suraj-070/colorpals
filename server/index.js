@@ -3,6 +3,7 @@ import { createServer } from 'node:http'
 import express from 'express'
 import { Server } from 'socket.io'
 import { openAccounts } from './accounts.js'
+import { openAdmin } from './admin.js'
 import { openImages } from './images.js'
 import { openStore } from './store.js'
 
@@ -61,7 +62,29 @@ for (const { _id, strokes, banned, touched, picture: stored, ...saved } of await
 const app = express()
 app.get('/health', (_req, res) => res.send('ok'))
 if (process.env.CLIENT_ORIGIN) app.set('trust proxy', 1) // hosted: the visitor's address comes from the proxy
-app.use('/api', await openAccounts(process.env))
+const accounts = await openAccounts(process.env)
+// Before the accounts routes, which only accept very small requests.
+app.use('/api', openAdmin(process.env, accounts, {
+  rooms: () =>
+    [...rooms].map(([id, r]) => ({
+      id, pageId: r.pageId, locked: !!r.locked, marks: r.strokes.length, photo: !!r.picture, active: r.active ?? null,
+      people: members(id).map((m) => m.name),
+    })),
+  lock: (id, locked) => {
+    const room = rooms.get(id)
+    if (!room) return
+    room.locked = locked
+    persist(id)
+    io.to(id).emit('locked', locked)
+  },
+  close: (id) => {
+    if (!rooms.has(id)) return
+    const inside = [...(io.sockets.adapter.rooms.get(id) ?? [])]
+    forget(id)
+    for (const socketId of inside) drop(socketId, 'This room was closed by an admin.')
+  },
+}))
+app.use('/api', accounts)
 const http = createServer(app)
 const io = new Server(http, {
   cors: { origin: process.env.CLIENT_ORIGIN || false },
@@ -124,9 +147,19 @@ const members = (id) => {
   return [...people].map(([userId, name]) => ({ userId, name, host: userId === hostId }))
 }
 
+const drop = (socketId, reason) => {
+  const other = io.sockets.sockets.get(socketId)
+  other?.emit('gone', reason)
+  other?.disconnect(true)
+}
+
 io.on('connection', (socket) => {
   const on = (event, fn) =>
-    socket.on(event, (data, ack) => fn(data ?? {}, typeof ack === 'function' ? ack : () => {}))
+    socket.on(event, (data, ack) => {
+      const room = rooms.get(socket.data.room)
+      if (room) room.active = Date.now()
+      fn(data ?? {}, typeof ack === 'function' ? ack : () => {})
+    })
   const current = () => rooms.get(socket.data.room)
 
   on('create', async ({ pageId, picture: upload, key }, ack) => {
@@ -240,12 +273,6 @@ io.on('connection', (socket) => {
     persist(socket.data.room)
     io.to(socket.data.room).emit('locked', !!locked)
   })
-
-  const drop = (socketId, reason) => {
-    const other = io.sockets.sockets.get(socketId)
-    other?.emit('gone', reason)
-    other?.disconnect(true)
-  }
 
   on('kick', ({ userId }) => {
     const room = current()

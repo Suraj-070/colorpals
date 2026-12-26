@@ -27,7 +27,7 @@ export default defineConfig({
         globIgnores: ['**/heic2any-*.js'],
         navigateFallbackDenylist: [/^\/api/, /^\/socket\.io/],
         // Big files are kept the first time they are used, not at install.
-        runtimeCaching: [{ urlPattern: /\/assets\/.+\.(wasm|js)$/, handler: 'CacheFirst', options: { cacheName: 'big-files', expiration: { maxEntries: 6 } } }],
+        runtimeCaching: [{ urlPattern: /\/api\/pages\/[^/]+\/image/, handler: 'CacheFirst', options: { cacheName: 'added-pages', expiration: { maxEntries: 200 } } }, { urlPattern: /\/assets\/.+\.(wasm|js)$/, handler: 'CacheFirst', options: { cacheName: 'big-files', expiration: { maxEntries: 6 } } }],
       },
     }),
   ],
