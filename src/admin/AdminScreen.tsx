@@ -2,13 +2,17 @@ import { useCallback, useEffect, useState, useSyncExternalStore, type ReactNode 
 import { savedAccount, watchAccount } from '../account/api'
 import { AccountButton } from '../ui/AccountButton'
 import { ask, Spinner, toast } from '../ui/feedback'
+import { Icon } from '../ui/Icons'
+import { Logo } from '../ui/Logo'
 import { admin, type Overview, type Room, type User } from './api'
 import { Pages } from './Pages'
 
 const TABS = ['Overview', 'Users', 'Rooms', 'Pages'] as const
-export const card = 'rounded-3xl bg-white p-5 shadow-sm'
-export const pill = 'h-10 rounded-full bg-neutral-100 px-4 text-sm font-medium'
-export const field = 'h-11 w-full select-text rounded-xl bg-neutral-100 px-4'
+const ICONS = { Overview: 'home', Users: 'people', Rooms: 'share', Pages: 'grid' } as const
+const ABOUT = { Overview: 'How the site is doing', Users: 'Accounts, sign-outs and removals', Rooms: 'Who is painting together right now', Pages: 'The colouring pages everyone sees' }
+export const card = 'card p-5'
+export const pill = 'btn btn-soft !min-h-10 !px-4'
+export const field = 'field'
 
 /** Asks first if there is a question, then does the work and says how it went. */
 export async function act(work: () => Promise<unknown>, done: string, question?: string, yes = 'Delete') {
@@ -44,37 +48,46 @@ const Waiting = ({ error }: { error: string }) => (error ? <p role="alert" class
 function Summary() {
   const { data, error } = useLoad<Overview>('/overview')
   if (!data) return <Waiting error={error} />
-  const numbers = [['Users', data.users], ['New this week', data.newUsers], ['Open rooms', data.rooms], ['Painting now', data.painting]] as const
+  const numbers = [
+    ['Users', data.users, 'people', 'bg-[#d9d2ff]'],
+    ['New this week', data.newUsers, 'check', 'bg-[#c4f0da]'],
+    ['Open rooms', data.rooms, 'share', 'bg-[#c9e4ff]'],
+    ['Painting now', data.painting, 'brush', 'bg-[#ffd9a0]'],
+  ] as const
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        {numbers.map(([label, value]) => (
+      <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {numbers.map(([label, value, icon, tint]) => (
           <div key={label} className={card}>
-            <p className="text-3xl font-bold">{value}</p>
-            <p className="text-sm text-neutral-500">{label}</p>
+            <span className={`flex h-10 w-10 items-center justify-center rounded-xl ${tint}`}><Icon name={icon} /></span>
+            <dd className="mt-4 font-display text-4xl font-bold tabular-nums">{value}</dd>
+            <dt className="text-sm text-neutral-500">{label}</dt>
           </div>
         ))}
-      </div>
-      <div className={`${card} space-y-2`}>
-        <h2 className="font-semibold">System</h2>
-        {Object.entries(data.system).map(([name, on]) => (
-          <p key={name} className="flex justify-between text-sm">
-            {name}
-            <span className={on ? 'text-emerald-600' : 'text-neutral-400'}>{on ? '● Set up' : '○ Not set up'}</span>
-          </p>
-        ))}
+      </dl>
+      <div className={card}>
+        <h2 className="text-lg font-bold">System</h2>
+        <ul className="mt-2 divide-y divide-neutral-100">
+          {Object.entries(data.system).map(([name, on]) => (
+            <li key={name} className="flex items-center justify-between py-3 text-sm font-medium capitalize">
+              {name}
+              <span className={`rounded-full px-3 py-1 text-xs font-semibold normal-case ${on ? 'bg-emerald-100 text-emerald-800' : 'bg-neutral-100 text-neutral-500'}`}>{on ? 'Set up' : 'Not set up'}</span>
+            </li>
+          ))}
+        </ul>
       </div>
     </div>
   )
 }
 
 const Row = ({ title, about, children }: { title: string; about: string; children: ReactNode }) => (
-  <div className={`${card} flex flex-wrap items-center gap-3`}>
-    <div className="min-w-0 flex-1 basis-48">
-      <p className="truncate font-medium">{title}</p>
+  <div className="card flex flex-wrap items-center gap-3 p-4">
+    <span aria-hidden="true" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-accent-soft font-display text-lg font-bold uppercase text-accent">{title[0]}</span>
+    <div className="min-w-0 flex-1 basis-40">
+      <p className="truncate font-semibold">{title}</p>
       <p className="text-sm text-neutral-500">{about}</p>
     </div>
-    <div className="flex gap-2">{children}</div>
+    <div className="ml-auto flex gap-2">{children}</div>
   </div>
 )
 
@@ -84,7 +97,7 @@ function Users() {
   const me = savedAccount()?.id
   return (
     <div className="space-y-3">
-      <input type="search" aria-label="Search by email" placeholder="Search by email" className={`${field} bg-white`} value={q} onChange={(e) => setQ(e.target.value)} />
+      <input type="search" aria-label="Search by email" placeholder="Search by email" className={field} value={q} onChange={(e) => setQ(e.target.value)} />
       {!data ? (
         <Waiting error={error} />
       ) : (
@@ -109,7 +122,7 @@ function Rooms() {
   const after = async (done: Promise<boolean>) => (await done) && load()
   return (
     <div className="space-y-3">
-      <button className={`${pill} bg-white`} onClick={load}>Refresh</button>
+      <button className={pill + ' !bg-white ring-1 ring-neutral-200'} onClick={load}>Refresh</button>
       {data.rooms.map((r) => (
         <Row
           key={r.id}
@@ -139,29 +152,42 @@ export default function AdminScreen() {
   const allowed = access?.token === signedIn && !access.error
 
   return (
-    <main className="fixed inset-0 overflow-y-auto bg-neutral-100 px-4 pb-10 pt-[max(1rem,env(safe-area-inset-top))]">
-      <div className="mx-auto max-w-4xl space-y-4">
-        <header className="flex items-center justify-between gap-3">
-          <h1 className="text-2xl font-bold">ColorPals admin</h1>
-          <div className="flex items-center gap-2">
-            <a href="/" className="text-sm underline">View site</a>
-            <AccountButton />
-          </div>
-        </header>
-        {!signedIn ? (
-          <p className={card}>Sign in with the admin Google account.</p>
-        ) : !allowed ? (
-          <Waiting error={access?.token === signedIn ? access.error : ''} />
-        ) : (
-          <>
-            <nav className="flex gap-2 overflow-x-auto">
-              {TABS.map((name) => (
-                <button key={name} aria-pressed={tab === name} className={`h-10 shrink-0 rounded-full px-5 text-sm font-medium ${tab === name ? 'bg-neutral-900 text-white' : 'bg-white'}`} onClick={() => setTab(name)}>{name}</button>
-              ))}
-            </nav>
-            {tab === 'Overview' ? <Summary /> : tab === 'Users' ? <Users /> : tab === 'Rooms' ? <Rooms /> : <Pages />}
-          </>
+    <main className="fixed inset-0 flex flex-col bg-neutral-100 md:flex-row">
+      <aside className="flex shrink-0 flex-col gap-3 bg-neutral-900 px-3 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))] text-white md:w-60 md:p-4">
+        <div className="flex items-center justify-between px-1">
+          <h1 className="flex items-center gap-2" aria-label="ColorPals admin">
+            <Logo />
+            <span className="rounded-md bg-white/15 px-2 py-0.5 text-xs font-semibold tracking-normal">Admin</span>
+          </h1>
+          <a href="/" className="text-sm text-neutral-300 underline md:hidden">View site</a>
+        </div>
+        {allowed && (
+          <nav className="grid grid-cols-4 gap-1 md:mt-4 md:grid-cols-1">
+            {TABS.map((name) => (
+              <button key={name} aria-pressed={tab === name} className={`flex flex-col items-center gap-1 rounded-xl py-2 text-xs font-semibold md:flex-row md:gap-3 md:px-3 md:py-2.5 md:text-sm ${tab === name ? 'bg-white text-neutral-900' : 'text-neutral-300 hover:bg-white/10'}`} onClick={() => setTab(name)}>
+                <Icon name={ICONS[name]} />
+                {name}
+              </button>
+            ))}
+          </nav>
         )}
+        <a href="/" className="mt-auto hidden px-3 text-sm text-neutral-300 underline md:block">View site</a>
+      </aside>
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-10 pt-5 md:px-8">
+        <div className="mx-auto max-w-5xl space-y-5">
+          <header className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <h2 className="text-3xl font-bold">{allowed ? tab : 'Sign in'}</h2>
+              <p className="text-sm text-neutral-500">{allowed ? ABOUT[tab] : 'Only admin accounts can open this page'}</p>
+            </div>
+            <AccountButton />
+          </header>
+          {!signedIn ? (
+            <p className={card}>Sign in with the admin Google account.</p>
+          ) : !allowed ? (
+            <Waiting error={access?.token === signedIn ? access.error : ''} />
+          ) : tab === 'Overview' ? <Summary /> : tab === 'Users' ? <Users /> : tab === 'Rooms' ? <Rooms /> : <Pages />}
+        </div>
       </div>
     </main>
   )

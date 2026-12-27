@@ -4,6 +4,7 @@ import type { Work } from '../storage/db'
 import { myWorks, removeWork, syncWorks } from '../storage/works'
 import { Avatar } from './Avatar'
 import { Replay } from './Replay'
+import { Icon } from './Icons'
 import { ask, toast } from './feedback'
 
 type Post = Work & { url: string }
@@ -68,34 +69,34 @@ export function Gallery({ onOpen, onLoad }: { onOpen: (id: string) => void; onLo
     setOpen(undefined)
   }
 
-  const button = 'h-11 rounded-full bg-neutral-100 px-5 text-sm font-medium'
+  const button = 'btn btn-soft !px-4'
   return (
     <section className="space-y-3">
-      <h2 className="text-lg font-semibold">Gallery · {posts.length}</h2>
-      <p className="text-xs text-neutral-500">{account ? 'Synced to your account.' : 'On this device only. Sign in to see it everywhere.'}</p>
+      <h2 className="sr-only">Gallery · {posts.length}</h2>
+      <p className="text-center text-xs text-neutral-500">{account ? 'Synced to your account.' : 'On this device only. Sign in to see it everywhere.'}</p>
       {posts.length ? (
-        <div className="grid grid-cols-3 gap-0.5 overflow-hidden rounded-2xl sm:gap-1">
+        <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
           {posts.map((post) => (
-            <button key={post.id} aria-label={`${post.title}, ${day(post.at)}`} className="relative aspect-square bg-white" onClick={() => setOpen(post)}>
-              <img src={post.url} alt="" loading="lazy" className="h-full w-full object-cover" />
-              {post.with.length > 0 && <span aria-hidden="true" className="absolute right-1 top-1 rounded-full bg-black/60 px-1.5 py-0.5 text-xs text-white">👥</span>}
+            <button key={post.id} aria-label={`${post.title}, ${day(post.at)}`} className="relative aspect-square overflow-hidden rounded-2xl bg-white" onClick={() => setOpen(post)}>
+              <img src={post.url} alt="" className="h-full w-full object-cover" />
+              {post.with.length > 0 && <span aria-hidden="true" className="absolute right-1.5 top-1.5 rounded-full bg-neutral-900/70 p-1 text-white"><Icon name="people" className="h-3.5 w-3.5" /></span>}
             </button>
           ))}
         </div>
       ) : (
-        <p className="rounded-3xl bg-white p-5 text-sm text-neutral-500">Finish a painting and tap ✓ Done to show it here.</p>
+        <p className="card p-8 text-center text-sm text-neutral-500">Finish a painting and tap Done to show it here.</p>
       )}
       {replay && <Replay frames={replay} onClose={() => setReplay(undefined)} />}
       {open && (
-        <div role="dialog" aria-modal="true" aria-label={open.title} className="fixed inset-0 z-30 flex items-center justify-center bg-black/70 p-3" onClick={() => setOpen(undefined)}>
-          <article className="flex max-h-full w-full max-w-md flex-col overflow-hidden rounded-3xl bg-white" onClick={(e) => e.stopPropagation()}>
+        <div role="dialog" aria-modal="true" aria-label={open.title} className="fixed inset-0 z-30 flex items-center justify-center bg-neutral-900/70 p-3 backdrop-blur-sm" onClick={() => setOpen(undefined)}>
+          <article className="sheet flex max-h-full w-full max-w-md flex-col overflow-hidden rounded-3xl bg-white shadow-xl" onClick={(e) => e.stopPropagation()}>
             <header className="flex items-center gap-3 p-3">
               <Avatar className="h-10 w-10" />
               <div className="min-w-0 flex-1">
                 <p className="truncate font-semibold">{open.by}</p>
                 <p className="truncate text-xs text-neutral-500">{day(open.at)}</p>
               </div>
-              <button aria-label="Close" className={button} onClick={() => setOpen(undefined)}>✕</button>
+              <button aria-label="Close" className={button} onClick={() => setOpen(undefined)}><Icon name="close" className="h-4 w-4" /></button>
             </header>
             <img src={open.url} alt={open.title} className="min-h-0 w-full object-contain" />
             <div className="space-y-3 p-3">
@@ -103,8 +104,8 @@ export function Gallery({ onOpen, onLoad }: { onOpen: (id: string) => void; onLo
                 <span className="font-semibold">{open.title}</span> · coloured by {open.by}
                 {open.with.length > 0 && ` together with ${open.with.join(', ')}`}
               </p>
-              <div className="flex gap-2">
-                <button className={`${button} flex-1 !bg-neutral-900 text-white`} onClick={() => share(open)}>Share or download</button>
+              <div className="flex flex-wrap gap-2">
+                <button className={`btn btn-primary flex-1`} onClick={() => share(open)}>Share or download</button>
                 {open.frames && open.frames.length > 1 && (
                   <button className={button} onClick={() => setReplay(open.frames)}>Replay</button>
                 )}

@@ -1,5 +1,93 @@
 @import "tailwindcss";
 
+@font-face {
+  font-family: 'Figtree';
+  src: url('./assets/fonts/figtree-latin-wght-normal.woff2') format('woff2');
+  font-weight: 300 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Bricolage';
+  src: url('./assets/fonts/bricolage-grotesque-latin-wght-normal.woff2') format('woff2');
+  font-weight: 200 800;
+  font-display: swap;
+}
+
+/* One look for every screen: cool paper, violet ink. Paintings bring the colour. */
+@theme {
+  --font-sans: 'Figtree', ui-sans-serif, system-ui, sans-serif;
+  --font-display: 'Bricolage', 'Figtree', system-ui, sans-serif;
+  --color-neutral-50: #fafafd;
+  --color-neutral-100: #f3f3f8;
+  --color-neutral-200: #e8e7f1;
+  --color-neutral-300: #d5d4e2;
+  --color-neutral-400: #9f9db5;
+  --color-neutral-500: #6b6982;
+  --color-neutral-600: #53516a;
+  --color-neutral-700: #3b3952;
+  --color-neutral-800: #28263d;
+  --color-neutral-900: #18172c;
+  --color-accent: #5646e5;
+  --color-accent-soft: #eeecfd;
+  --shadow-sm: 0 1px 2px rgb(24 23 44 / 0.05), 0 2px 10px rgb(24 23 44 / 0.05);
+  --shadow-md: 0 2px 4px rgb(24 23 44 / 0.05), 0 10px 24px rgb(24 23 44 / 0.09);
+  --shadow-lg: 0 6px 12px rgb(24 23 44 / 0.07), 0 18px 40px rgb(24 23 44 / 0.14);
+  --shadow-xl: 0 10px 20px rgb(24 23 44 / 0.09), 0 30px 64px rgb(24 23 44 / 0.2);
+}
+
+@layer base {
+  h1, h2 {
+    font-family: var(--font-display);
+    letter-spacing: -0.015em;
+  }
+}
+
+@utility card {
+  border-radius: 1.5rem;
+  background: #fff;
+  border: 1px solid rgb(24 23 44 / 0.06);
+  box-shadow: var(--shadow-sm);
+}
+@utility btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 2.75rem;
+  padding: 0 1.25rem;
+  border-radius: 0.875rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+@utility btn-primary {
+  background: var(--color-neutral-900);
+  color: #fff;
+  &:hover:not(:disabled) { background: var(--color-neutral-700); }
+  &:disabled { opacity: 0.4; }
+}
+@utility btn-soft {
+  background: var(--color-neutral-100);
+  color: var(--color-neutral-900);
+  &:hover:not(:disabled) { background: var(--color-neutral-200); }
+  &:disabled { opacity: 0.4; }
+}
+@utility field {
+  height: 2.75rem;
+  width: 100%;
+  -webkit-user-select: text;
+  user-select: text;
+  border-radius: 0.875rem;
+  border: 1px solid var(--color-neutral-200);
+  background: #fff;
+  padding: 0 0.875rem;
+  outline: none;
+  &:focus {
+    border-color: var(--color-accent);
+    box-shadow: 0 0 0 3px var(--color-accent-soft);
+  }
+}
+
 html, body, #root {
   height: 100%;
   overflow: hidden;
@@ -34,7 +122,7 @@ button:active:not(:disabled) {
   transform: scale(0.95);
 }
 button:focus-visible, label:focus-within:has(input[type='file']) {
-  outline: 2px solid #2f6fed;
+  outline: 2px solid var(--color-accent);
   outline-offset: 2px;
 }
 
@@ -67,4 +155,34 @@ button:focus-visible, label:focus-within:has(input[type='file']) {
   from { transform: translateY(0) scale(0.6); opacity: 0; }
   15% { opacity: 1; transform: translateY(-20px) scale(1.15); }
   to { transform: translateY(-220px) scale(1); opacity: 0; }
+}
+
+/* Screens fade in. Opacity only: the canvases measure themselves as they appear. */
+main {
+  animation: appear 0.22s ease-out;
+}
+@keyframes appear {
+  from { opacity: 0; }
+}
+/* Cards you can open rise a little under a mouse. */
+.lift {
+  transition: translate 0.18s ease, box-shadow 0.18s ease, scale 0.1s;
+}
+@media (hover: hover) {
+  .lift:hover {
+    translate: 0 -3px;
+    box-shadow: var(--shadow-lg);
+  }
+}
+/* Dialogs slide up from the bottom on a phone. */
+.sheet {
+  animation: sheet 0.26s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@keyframes sheet {
+  from { translate: 0 1.5rem; opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  main, .sheet { animation: none; }
+  .lift { transition: none; }
+  .lift:hover { translate: none; }
 }

@@ -16,7 +16,7 @@ export const ask = (text: string, yes: string) => new Promise<boolean>((answer) 
 export function Spinner({ label }: { label: string }) {
   return (
     <div role="status" className="flex flex-col items-center gap-3 text-sm text-neutral-600">
-      <span className="h-8 w-8 animate-spin rounded-full border-4 border-neutral-300 border-t-neutral-900 motion-reduce:animate-none" />
+      <span className="h-8 w-8 animate-spin rounded-full border-[3px] border-neutral-200 border-t-accent motion-reduce:animate-none" />
       {label}
     </div>
   )
@@ -43,22 +43,22 @@ export function Feedback() {
   return (
     <>
       <div aria-live="polite" className="pointer-events-none fixed inset-x-0 top-[calc(env(safe-area-inset-top)+4.5rem)] z-50 flex justify-center px-4">
-        {notice && <p className="pop rounded-2xl bg-neutral-900 px-4 py-2 text-center text-sm text-white shadow-lg">{notice.text}</p>}
+        {notice && <p className="pop rounded-full bg-neutral-900 px-5 py-2.5 text-center text-sm font-medium text-white shadow-lg">{notice.text}</p>}
       </div>
       {question && (
         <div
           role="alertdialog"
           aria-modal="true"
           aria-label={question.text}
-          className="fixed inset-0 z-40 flex items-center justify-center bg-black/40 p-6"
+          className="fixed inset-0 z-40 flex items-end justify-center bg-neutral-900/50 p-3 backdrop-blur-sm sm:items-center"
           onClick={(e) => e.target === e.currentTarget && answer(false)}
           onKeyDown={(e) => e.key === 'Escape' && answer(false)}
         >
-          <div className="pop w-full max-w-xs space-y-4 rounded-3xl bg-white p-5 shadow-xl">
+          <div className="sheet w-full max-w-sm space-y-5 rounded-[1.75rem] bg-white p-6 shadow-xl">
             <p className="text-center font-medium">{question.text}</p>
             <div className="flex gap-2">
-              <button autoFocus className="h-11 flex-1 rounded-full bg-neutral-100 font-medium" onClick={() => answer(false)}>Cancel</button>
-              <button className="h-11 flex-1 rounded-full bg-neutral-900 font-medium text-white" onClick={() => answer(true)}>{question.yes}</button>
+              <button autoFocus className="btn btn-soft flex-1" onClick={() => answer(false)}>Cancel</button>
+              <button className="btn btn-primary flex-1" onClick={() => answer(true)}>{question.yes}</button>
             </div>
           </div>
         </div>

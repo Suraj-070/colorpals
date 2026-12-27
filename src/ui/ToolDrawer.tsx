@@ -155,7 +155,7 @@ export function ToolDrawer({ easy, pro, tool, color, onPick, versionName }: Prop
           key={name}
           aria-label={name}
           aria-pressed={tool === name}
-          className={`flex min-w-12 max-w-16 flex-1 shrink-0 flex-col items-center gap-1 rounded-2xl py-1.5 text-[0.625rem] font-medium side:max-w-none ${tool === name ? 'bg-neutral-900 text-white' : 'text-neutral-700 hover:bg-neutral-100'}`}
+          className={`flex min-w-12 max-w-16 flex-1 shrink-0 flex-col items-center gap-1 rounded-2xl py-1.5 text-[0.625rem] font-medium side:max-w-none ${tool === name ? 'bg-accent text-white shadow-md' : 'text-neutral-700 hover:bg-neutral-100'}`}
           onClick={() => onPick(name)}
         >
           <span className="rounded-lg bg-white p-0.5 text-neutral-800">

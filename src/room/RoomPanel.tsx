@@ -63,7 +63,7 @@ export function RoomPanel({ session, status, onClose, followed, onFollow }: Prop
       if ((error as Error).name !== 'AbortError') copy(url, 'Link copied')
     }
   }
-  const button = 'h-10 shrink-0 rounded-full bg-neutral-100 px-4 text-sm font-medium'
+  const button = 'btn btn-soft !min-h-10 shrink-0'
 
   return (
     <div className="absolute right-2 top-2 z-10 flex max-h-[90%] w-72 flex-col gap-2 overflow-y-auto rounded-2xl bg-white p-3 shadow-lg">
@@ -90,7 +90,7 @@ export function RoomPanel({ session, status, onClose, followed, onFollow }: Prop
               {person.host && ' · host'}
             </span>
             {onFollow && person.userId !== status.me && (
-              <button className="font-medium text-sky-700" onClick={() => onFollow(followed === person.userId ? undefined : person.userId)}>
+              <button className="font-medium text-accent" onClick={() => onFollow(followed === person.userId ? undefined : person.userId)}>
                 {followed === person.userId ? 'Stop' : 'Follow'}
               </button>
             )}

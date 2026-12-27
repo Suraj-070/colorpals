@@ -29,7 +29,7 @@ export function InstallCard() {
   const event = useSyncExternalStore(watch, () => offer)
   if (installed() || (!event && !apple)) return null
   return (
-    <section className="flex items-center gap-3 rounded-3xl bg-white p-4 shadow-sm">
+    <section className="card flex items-center gap-3 p-4">
       <img src="/apple-touch-icon.png" alt="" className="h-12 w-12 rounded-xl" />
       <div className="min-w-0 flex-1">
         <h2 className="font-semibold">Get the app</h2>
@@ -37,7 +37,7 @@ export function InstallCard() {
       </div>
       {event && (
         <button
-          className="h-10 shrink-0 rounded-full bg-neutral-900 px-5 text-sm font-semibold text-white"
+          className="btn btn-primary shrink-0"
           onClick={async () => {
             await event.prompt()
             set(null)

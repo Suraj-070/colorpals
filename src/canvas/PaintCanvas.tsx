@@ -261,7 +261,7 @@ export function PaintCanvas({ page, mode, onBack, onMode, room, onShare }: Props
   }, [locked])
 
   const set = (change: Partial<Options>) => setOptions((o) => ({ ...o, ...change }))
-  const button = `flex shrink-0 flex-col items-center justify-center gap-0.5 rounded-2xl bg-neutral-100 px-1 text-[0.625rem] font-medium leading-none disabled:opacity-35 ${easy ? 'h-13 min-w-11 max-[359px]:min-w-10' : 'h-11 min-w-10'}`
+  const button = `flex shrink-0 flex-col items-center justify-center gap-0.5 rounded-xl bg-neutral-100 px-1 text-[0.625rem] font-semibold leading-none hover:bg-neutral-200 disabled:opacity-35 ${easy ? 'h-13 min-w-11 max-[359px]:min-w-10' : 'h-11 min-w-10'}`
   const icon = easy ? 'h-6 w-6' : 'h-5 w-5'
   const more = [
     ...(pro ? [{ label: `Paper: ${TEXTURES[paper]}`, icon: <Icon name="lines" />, onClick: nextPaper }] : []),
@@ -284,7 +284,7 @@ export function PaintCanvas({ page, mode, onBack, onMode, room, onShare }: Props
   )
 
   return (
-    <main className="fixed inset-0 flex flex-col bg-neutral-200 side:grid side:grid-cols-[minmax(0,1fr)_20rem] side:grid-rows-[auto_minmax(0,1fr)]">
+    <main className="fixed inset-0 flex flex-col bg-neutral-200/80 side:grid side:grid-cols-[minmax(0,1fr)_20rem] side:grid-rows-[auto_minmax(0,1fr)]">
       <header className="flex items-center justify-between gap-1 overflow-x-auto bg-white px-2 pb-1.5 pt-[max(0.375rem,env(safe-area-inset-top))] side:col-span-2">
         <div className="flex gap-0.5 sm:gap-1">
           <button className={button} title="Back to pages" onClick={onBack}>{item('back', 'Pages')}</button>
@@ -292,7 +292,7 @@ export function PaintCanvas({ page, mode, onBack, onMode, room, onShare }: Props
           <button className={button} title="Redo (Ctrl + Y)" disabled={!history.redo || locked} onClick={() => engine.current?.redo()}>{item('redo', 'Redo')}</button>
           <button className={button} title="Save picture" disabled={!ready} onClick={exportPicture}>{item('save', 'Save')}</button>
           <button className={`${button} !bg-emerald-600 text-white`} title="Finished: add to your gallery" disabled={!ready} onClick={finish}>
-            <span aria-hidden="true" className="text-base">✓</span>
+            <Icon name="check" />
             Done
           </button>
           {room && (
@@ -308,7 +308,7 @@ export function PaintCanvas({ page, mode, onBack, onMode, room, onShare }: Props
         </div>
         <div className="flex gap-0.5 sm:gap-1">
           {!easy && (
-            <button className={`${button} ${options.inside ? '!bg-neutral-900 text-white' : ''}`} title="Stay inside the lines" aria-pressed={options.inside} onClick={() => set({ inside: !options.inside })}>
+            <button className={`${button} ${options.inside ? '!bg-accent text-white' : ''}`} title="Stay inside the lines" aria-pressed={options.inside} onClick={() => set({ inside: !options.inside })}>
               {item('lines', 'Inside')}
             </button>
           )}
@@ -348,26 +348,26 @@ export function PaintCanvas({ page, mode, onBack, onMode, room, onShare }: Props
         {!easy && (
           <div className="absolute right-2 top-2 flex flex-col gap-1 rounded-2xl bg-white/90 p-1 shadow" onPointerDown={(e) => e.stopPropagation()} onPointerMove={(e) => e.stopPropagation()}>
             {pro && (
-              <button className={`${button} ${mirror ? '!bg-neutral-900 text-white' : ''}`} title="Mirror painting" aria-pressed={!!mirror} onClick={() => setMirror(mirror === 0 ? 4 : mirror === 8 ? 0 : mirror + 2)}>
-                <span aria-hidden="true" className="text-base">❋</span>
+              <button className={`${button} ${mirror ? '!bg-accent text-white' : ''}`} title="Mirror painting" aria-pressed={!!mirror} onClick={() => setMirror(mirror === 0 ? 4 : mirror === 8 ? 0 : mirror + 2)}>
+                <Icon name="mirror" />
                 {mirror ? `Mirror ${mirror}` : 'Mirror'}
               </button>
             )}
             {pro && (
-              <button className={`${button} ${back ? '!bg-neutral-900 text-white' : ''}`} title="Which layer you paint on" aria-pressed={back} onClick={() => { setBack(!back); toast(back ? 'Painting on the front layer' : 'Painting behind your other paint') }}>
-                <span aria-hidden="true" className="text-base">▤</span>
+              <button className={`${button} ${back ? '!bg-accent text-white' : ''}`} title="Which layer you paint on" aria-pressed={back} onClick={() => { setBack(!back); toast(back ? 'Painting on the front layer' : 'Painting behind your other paint') }}>
+                <Icon name="layers" />
                 {back ? 'Behind' : 'Front'}
               </button>
             )}
               {!easy && (
               <button className={button} title="My brushes" aria-pressed={brushes} onClick={() => setBrushes(!brushes)}>
-                <span aria-hidden="true" className="text-base">✎</span>
+                <Icon name="brush" />
                 Brushes
               </button>
             )}
               {!easy && (
-              <button className={`${button} ${lock ? '!bg-neutral-900 text-white' : ''}`} title="Lock a colour" aria-pressed={lock} onClick={() => { setLock(!lock); toast(lock ? 'Colour lock off' : 'Only the colour you start on will change') }}>
-                <span aria-hidden="true" className="text-base">⊘</span>
+              <button className={`${button} ${lock ? '!bg-accent text-white' : ''}`} title="Lock a colour" aria-pressed={lock} onClick={() => { setLock(!lock); toast(lock ? 'Colour lock off' : 'Only the colour you start on will change') }}>
+                <Icon name="lock" />
                 Lock
               </button>
             )}

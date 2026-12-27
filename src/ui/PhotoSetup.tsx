@@ -139,9 +139,9 @@ export function PhotoSetup({ file, onCancel, onDone }: Props) {
     drag.current = null
   }
 
-  const button = 'h-11 rounded-full bg-white px-4 text-sm font-medium shadow-sm disabled:opacity-35'
+  const button = 'btn bg-white ring-1 ring-neutral-200 disabled:opacity-35'
   const backdrop = useMemo(() => (cut && over ? `url(${cut.toDataURL('image/jpeg', 0.8)})` : undefined), [cut, over])
-  const primary = `${button} !bg-neutral-900 text-white`
+  const primary = 'btn btn-primary'
   const percent = (v: number) => `${v * 100}%`
 
   return (
@@ -185,7 +185,7 @@ export function PhotoSetup({ file, onCancel, onDone }: Props) {
             { keep: true, name: 'Paint over photo', about: 'Your picture stays, with lines on top' },
             { keep: false, name: 'Make colouring page', about: 'Only the lines, on white paper' },
           ].map((choice) => (
-            <button key={choice.name} className="flex flex-col items-center gap-1.5 rounded-3xl bg-white p-3 text-center shadow-sm disabled:opacity-35" disabled={busy} onClick={() => next(choice.keep)}>
+            <button key={choice.name} className="flex flex-col items-center gap-1.5 card lift p-3 text-center disabled:opacity-35" disabled={busy} onClick={() => next(choice.keep)}>
               <Preview filled={choice.keep} />
               <span className="text-sm font-semibold">{choice.name}</span>
               <span className="text-xs text-neutral-500">{choice.about}</span>

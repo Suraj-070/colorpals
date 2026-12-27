@@ -48,7 +48,7 @@ export function MyBrushes({ current, onPick, onClose }: { current: Brush; onPick
           </span>
         ))}
         {list.length < MAX && (
-          <button className="h-10 rounded-full bg-neutral-900 px-4 text-xs font-medium text-white" onClick={() => keep([...list, current])}>
+          <button className="h-10 rounded-full bg-accent px-4 text-xs font-medium text-white" onClick={() => keep([...list, current])}>
             + Save current
           </button>
         )}

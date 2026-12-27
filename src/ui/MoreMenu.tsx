@@ -26,7 +26,7 @@ export function MoreMenu({ items, className, children }: { items: MenuItem[]; cl
       {at && (
         <>
           <div className="fixed inset-0 z-20" onPointerDown={() => setAt(undefined)} />
-          <div role="menu" className="pop fixed z-20 w-52 rounded-2xl border border-black/10 bg-white p-1.5 shadow-xl" style={at}>
+          <div role="menu" className="pop fixed z-20 w-52 rounded-2xl border border-neutral-200 bg-white p-1.5 shadow-xl" style={at}>
             {items.map((item) => (
               <button
                 key={item.label}

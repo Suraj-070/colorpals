@@ -7,6 +7,7 @@ import { PhotoSetup } from './PhotoSetup'
 import { Avatar } from './Avatar'
 import { InstallCard } from './InstallCard'
 import { Hero } from './Hero'
+import { Logo } from './Logo'
 import { ModeMenu } from './ModeMenu'
 import { MODES, type Mode } from './Start'
 
@@ -91,7 +92,7 @@ export function Library({ mode, onOpen, onMode, onShare, onJoin }: Props) {
     <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
       {pages.map((page) => (
         <div key={page.id} className="relative grid">
-        <button className="rounded-2xl bg-white p-3 shadow-sm hover:shadow-md" onClick={() => pick(page.id)}>
+        <button className="card lift p-3 text-left" onClick={() => pick(page.id)}>
           <Art page={page} className="w-full" />
           <span className="mt-2 block font-medium">{page.title}</span>
           <span className="text-sm text-neutral-500">{page.level}</span>
@@ -104,37 +105,38 @@ export function Library({ mode, onOpen, onMode, onShare, onJoin }: Props) {
 
   if (file) return <PhotoSetup file={file} onCancel={() => setFile(undefined)} onDone={onOpen} />
 
-  const card = 'flex min-h-24 flex-col justify-center rounded-2xl p-4 text-left shadow-sm hover:shadow-md'
-  const about = 'text-sm text-neutral-600'
+  const action = 'card lift flex items-center gap-4 p-4 text-left'
+  const badge = 'flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl text-neutral-900'
+  const about = 'block text-sm text-neutral-500'
+  const chip = 'h-9 shrink-0 rounded-full px-4 text-sm font-medium'
   return (
-    <main className="fixed inset-0 overflow-y-auto bg-neutral-100 px-4 pb-8 pt-[max(1rem,env(safe-area-inset-top))]">
-      <div className="mx-auto max-w-5xl space-y-6">
-        <header className="flex items-center justify-between">
-          <h1 className="text-2xl font-bold tracking-tight" aria-label="ColorPals">
-            {[...'ColorPals'].map((letter, i) => (
-              <span key={i} aria-hidden="true" className={['text-rose-500', 'text-orange-500', 'text-amber-500', 'text-emerald-500', 'text-sky-500', 'text-violet-500'][i % 6]}>{letter}</span>
-            ))}
+    <main className="fixed inset-0 overflow-y-auto bg-neutral-100 pb-10">
+      <header className="sticky top-0 z-10 border-b border-neutral-200/70 bg-neutral-100/85 px-4 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))] backdrop-blur-md">
+        <div className="mx-auto flex max-w-5xl items-center justify-between">
+          <h1 aria-label="ColorPals">
+            <Logo />
           </h1>
-          <div className="flex gap-2">
-            <button aria-label="Profile" title="Profile" className="rounded-full shadow-sm" onClick={() => onOpen('profile')}>
-              <Avatar className="h-10 w-10" />
-            </button>
-            <ModeMenu mode={mode} className="h-10 whitespace-nowrap rounded-full bg-white px-4 text-sm shadow-sm" onPick={onMode}>
+          <div className="flex items-center gap-2">
+            <ModeMenu mode={mode} className="h-10 whitespace-nowrap rounded-xl border border-neutral-200 bg-white px-4 text-sm font-semibold" onPick={onMode}>
               {MODES.find((m) => m.id === mode)?.name}<span className="max-sm:hidden"> mode, change</span><span aria-hidden="true" className="sm:hidden"> ▾</span>
             </ModeMenu>
+            <button aria-label="Profile" title="Profile" className="rounded-full ring-2 ring-white" onClick={() => onOpen('profile')}>
+              <Avatar className="h-10 w-10" />
+            </button>
           </div>
-        </header>
-
+        </div>
+      </header>
+      <div className="mx-auto max-w-5xl space-y-9 px-4 pt-4">
         <Hero onStart={toPages} />
         <InstallCard />
 
         {started.length > 0 && (
           <section className="space-y-2">
-            <h2 className="text-lg font-semibold">Continue painting</h2>
+            <h2 className="text-xl font-bold">Continue painting</h2>
             <div className="flex gap-3 overflow-x-auto pb-1">
               {started.map((page) => (
                 <div key={page.id} className="relative w-44 shrink-0">
-                  <button className="w-full rounded-2xl bg-white p-3 shadow-sm hover:shadow-md" onClick={() => pick(page.id)}>
+                  <button className="card lift w-full p-3 text-left" onClick={() => pick(page.id)}>
                     <Art page={page} className="w-full" />
                     <span className="mt-2 block font-medium">{page.title}</span>
                   </button>
@@ -145,11 +147,13 @@ export function Library({ mode, onOpen, onMode, onShare, onJoin }: Props) {
           </section>
         )}
 
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-          <label className={`${card} col-span-2 row-span-2 min-h-52 cursor-pointer bg-gradient-to-br from-amber-200 to-rose-200`}>
-            <span aria-hidden="true" className="mb-auto text-5xl">📷</span>
-            <span className="text-xl font-semibold">Turn a photo into a page</span>
-            <span className={about}>Pick a picture and colour its lines</span>
+        <div className="grid gap-3 sm:grid-cols-3">
+          <label className={`${action} cursor-pointer`}>
+            <span className={`${badge} bg-[#ffd9a0]`}><Icon name="camera" className="h-6 w-6" /></span>
+            <span>
+              <span className="block font-semibold">Turn a photo into a page</span>
+              <span className={about}>Pick a picture and colour its lines</span>
+            </span>
             <input
               type="file"
               accept="image/jpeg,image/png,image/webp,image/heic,image/heif"
@@ -161,24 +165,34 @@ export function Library({ mode, onOpen, onMode, onShare, onJoin }: Props) {
             />
           </label>
           <button
-            className={`${card} col-span-2 bg-gradient-to-br from-sky-200 to-violet-200`}
+            className={action}
             aria-pressed={together}
             onClick={() => {
               setTogether(true)
               toPages()
             }}
           >
-            <span className="font-semibold">🤝 Colour together</span>
-            <span className={about}>Choose a picture, then send the code or link</span>
+            <span className={`${badge} bg-[#c9e4ff]`}><Icon name="people" className="h-6 w-6" /></span>
+            <span>
+              <span className="block font-semibold">Colour together</span>
+              <span className={about}>Choose a picture, then send the code or link</span>
+            </span>
+          </button>
+          <button className={action} onClick={() => onOpen('notebook')}>
+            <span className={`${badge} bg-[#c4f0da]`}><Icon name="book" className="h-6 w-6" /></span>
+            <span>
+              <span className="block font-semibold">Notebook</span>
+              <span className={about}>Write, journal and doodle</span>
+            </span>
           </button>
           <form
-            className="col-span-2 flex flex-wrap items-center gap-2 rounded-2xl bg-white p-4 shadow-sm sm:col-span-4"
+            className="card flex flex-wrap items-center gap-2 p-4 sm:col-span-3"
             onSubmit={(e) => {
               e.preventDefault()
               if (code.length === 6) onJoin(code)
             }}
           >
-            <label htmlFor="room-code" className="mr-auto font-semibold">Got a room code?</label>
+            <label htmlFor="room-code" className="mr-auto w-full font-semibold sm:w-auto">Got a room code?</label>
             <input
               id="room-code"
               value={code}
@@ -186,21 +200,17 @@ export function Library({ mode, onOpen, onMode, onShare, onJoin }: Props) {
               autoComplete="off"
               spellCheck={false}
               placeholder="ABC234"
-              className="h-11 w-36 rounded-full border border-neutral-300 px-4 text-center font-mono text-lg tracking-widest"
+              className="field min-w-0 flex-1 text-center font-mono text-lg tracking-widest sm:!w-40 sm:flex-none"
               // A pasted invite link works too.
               onChange={(e) => setCode((/room=([\w-]+)/.exec(e.target.value)?.[1] ?? e.target.value).replace(/[^a-z0-9]/gi, '').toUpperCase().slice(0, 6))}
             />
-            <button className="h-11 rounded-full bg-neutral-900 px-5 font-medium text-white disabled:opacity-40" disabled={code.length !== 6}>Join</button>
+            <button className="btn btn-primary" disabled={code.length !== 6}>Join</button>
           </form>
-          <button className={`${card} col-span-2 bg-gradient-to-br from-emerald-200 to-teal-100`} onClick={() => onOpen('notebook')}>
-            <span className="font-semibold">📓 Notebook</span>
-            <span className={about}>Write, journal and doodle</span>
-          </button>
         </div>
 
         {photos.length > 0 && (
           <section className="space-y-2">
-            <h2 className="text-lg font-semibold">My photos</h2>
+            <h2 className="text-xl font-bold">My photos</h2>
             <div className="grid grid-cols-3 gap-3 sm:grid-cols-4 lg:grid-cols-6">
               {photos.map(({ id, url }) => (
                 <div key={id} className="relative">
@@ -215,7 +225,7 @@ export function Library({ mode, onOpen, onMode, onShare, onJoin }: Props) {
         )}
 
         <section className="space-y-2">
-          <h2 className="text-lg font-semibold">Categories</h2>
+          <h2 className="text-xl font-bold">Categories</h2>
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
             {categories.map((name) => {
               const pages = HOME_PAGES.filter((p) => p.category === name)
@@ -223,7 +233,7 @@ export function Library({ mode, onOpen, onMode, onShare, onJoin }: Props) {
                 <button
                   key={name}
                   aria-pressed={category === name}
-                  className={`flex items-center gap-3 rounded-2xl p-2 text-left shadow-sm hover:shadow-md ${category === name ? 'bg-neutral-900 text-white' : 'bg-white'}`}
+                  className={`card lift flex items-center gap-3 p-2 text-left ${category === name ? '!bg-neutral-900 text-white' : ''}`}
                   onClick={() => {
                     setCategory(category === name ? 'All' : name)
                     if (category !== name) toPages()
@@ -244,19 +254,19 @@ export function Library({ mode, onOpen, onMode, onShare, onJoin }: Props) {
 
         <section ref={all} className="scroll-mt-4 space-y-3">
           {together && (
-            <p role="status" className="flex items-center justify-between gap-3 rounded-2xl bg-sky-100 p-3 text-sm font-medium">
+            <p role="status" className="flex items-center justify-between gap-3 rounded-2xl bg-accent-soft p-3 text-sm font-medium">
               Tap a picture to colour together.
               <button className="h-9 rounded-full bg-white px-4" onClick={() => setTogether(false)}>Cancel</button>
             </p>
           )}
           <div className="flex items-center justify-between gap-2">
-            <h2 className="text-lg font-semibold">{category === 'All' ? 'All pages' : category}</h2>
+            <h2 className="text-xl font-bold">{category === 'All' ? 'All pages' : category}</h2>
             {category !== 'All' && <button className="h-9 rounded-full bg-white px-4 text-sm" onClick={() => setCategory('All')}>Show all</button>}
           </div>
-          <input type="search" aria-label="Search pages" placeholder="Search pages" value={search} onChange={(e) => setSearch(e.target.value)} className="h-11 w-full select-text rounded-xl bg-white px-4" />
-          <div className="flex gap-2 overflow-x-auto">
+          <input type="search" aria-label="Search pages" placeholder="Search pages" value={search} onChange={(e) => setSearch(e.target.value)} className="field" />
+          <div className="flex gap-2 overflow-x-auto p-0.5">
             {LEVELS.map((name) => (
-              <button key={name} aria-pressed={level === name} className={`h-9 shrink-0 rounded-full px-4 text-sm ${level === name ? 'bg-neutral-900 text-white' : 'bg-white'}`} onClick={() => setLevel(name)}>
+              <button key={name} aria-pressed={level === name} className={`${chip} ${level === name ? 'bg-neutral-900 text-white' : 'bg-white text-neutral-700 ring-1 ring-neutral-200'}`} onClick={() => setLevel(name)}>
                 {name}
               </button>
             ))}

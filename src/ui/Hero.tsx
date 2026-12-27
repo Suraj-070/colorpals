@@ -1,5 +1,4 @@
 import { useEffect, useRef, type PointerEvent } from 'react'
-import '@fontsource/caveat'
 
 const W = 640
 const H = 460
@@ -26,7 +25,7 @@ export function Hero({ onStart }: { onStart: () => void }) {
     ctx.globalCompositeOperation = 'source-atop' // only where the letters are
     ctx.drawImage(ink.current!, 0, 0)
     ctx.globalCompositeOperation = 'source-over'
-    ctx.strokeStyle = '#111'
+    ctx.strokeStyle = '#18172c'
     ctx.lineWidth = 7
     for (const [word, y] of WORDS) ctx.strokeText(word, W / 2, y, W - 24)
   }
@@ -80,13 +79,11 @@ export function Hero({ onStart }: { onStart: () => void }) {
   }
 
   return (
-    <section className="pop overflow-hidden rounded-[2rem] bg-neutral-900 text-white shadow-xl sm:flex sm:items-center">
+    <section className="pop overflow-hidden rounded-[1.75rem] bg-neutral-900 text-white shadow-lg sm:flex sm:items-center">
       <div className="space-y-3 p-6 sm:w-2/5 sm:p-10">
-        <h2 className="text-5xl leading-none" style={{ fontFamily: 'Caveat, cursive' }}>
-          Paint it <span className="bg-gradient-to-r from-rose-400 via-amber-300 to-sky-400 bg-clip-text pr-1 text-transparent">your way.</span>
-        </h2>
+        <h2 className="text-4xl font-extrabold leading-[1.05] sm:text-5xl">Paint it your way</h2>
         <p className="max-w-xs text-sm text-neutral-300">Wet paint, real textures and friends on the same page. Colour our name to try it.</p>
-        <button className="h-11 rounded-full bg-white px-6 font-semibold text-neutral-900" onClick={onStart}>Start colouring</button>
+        <button className="btn bg-white text-neutral-900" onClick={onStart}>Start colouring</button>
       </div>
       <div className="min-w-0 px-3 pb-5 sm:flex-1 sm:py-5">
         <canvas

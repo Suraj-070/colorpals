@@ -84,8 +84,8 @@ export function Pages() {
 
   if (editing)
     return (
-      <form onSubmit={save} className={`${card} space-y-3`}>
-        <h2 className="text-lg font-semibold">{page ? 'Edit page' : 'New page'}</h2>
+      <form onSubmit={save} className={`${card} mx-auto max-w-xl space-y-3`}>
+        <h2 className="text-xl font-bold">{page ? 'Edit page' : 'New page'}</h2>
         {page ? (
           <Art page={page} className="mx-auto w-40" />
         ) : (
@@ -110,7 +110,7 @@ export function Pages() {
           <input type="checkbox" name="hidden" defaultChecked={change?.hidden} /> Hide from the home page
         </label>
         <div className="flex flex-wrap gap-2">
-          <button className={`${pill} bg-neutral-900 text-white`} disabled={busy}>{busy ? 'Saving…' : 'Save'}</button>
+          <button className="btn btn-primary" disabled={busy}>{busy ? 'Saving…' : 'Save'}</button>
           <button type="button" className={pill} onClick={() => setEditing(undefined)}>Cancel</button>
           {page && change && (
             <button type="button" className={`${pill} text-red-700`} onClick={() => remove(page.id, !!change.added)}>{change.added ? 'Delete page' : 'Restore original'}</button>
@@ -120,7 +120,7 @@ export function Pages() {
     )
 
   const filter = (label: string, value: string, set: (v: string) => void, options: string[]) => (
-    <select aria-label={label} value={value} onChange={(e) => set(e.target.value)} className="h-10 rounded-full bg-white px-4 text-sm">
+    <select aria-label={label} value={value} onChange={(e) => set(e.target.value)} className="field !w-auto text-sm font-medium">
       <option value="All">{label}: all</option>
       {options.map((o) => <option key={o}>{o}</option>)}
     </select>
@@ -129,13 +129,13 @@ export function Pages() {
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap gap-2">
-        <button className={`${pill} bg-neutral-900 text-white`} onClick={() => { setUpload(undefined); setIsPhoto(false); setDrawn(undefined); setEditing('new') }}>+ Add page</button>
+        <button className="btn btn-primary" onClick={() => { setUpload(undefined); setIsPhoto(false); setDrawn(undefined); setEditing('new') }}>+ Add page</button>
         {filter('Category', category, setCategory, categories)}
         {filter('Difficulty', level, setLevel, LEVELS)}
       </div>
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
         {shown.map((p) => (
-          <button key={p.id} className={`rounded-2xl bg-white p-3 text-left shadow-sm ${byId.get(p.id)?.hidden ? 'opacity-50' : ''}`} onClick={() => setEditing(p)}>
+          <button key={p.id} className={`card lift p-3 text-left ${byId.get(p.id)?.hidden ? 'opacity-50' : ''}`} onClick={() => setEditing(p)}>
             <Art page={p} className="w-full" />
             <span className="mt-2 block truncate font-medium">{p.title}</span>
             <span className="text-sm text-neutral-500">{p.category} · {p.level}{byId.get(p.id)?.hidden ? ' · hidden' : ''}</span>

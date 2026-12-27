@@ -3,9 +3,8 @@ import { deleteAccount, savedAccount, signIn, signInWithGoogle, signOut, signUp,
 import { toast } from './feedback'
 import { GoogleButton } from './GoogleButton'
 
-const field = 'h-11 w-full select-text rounded-xl bg-neutral-100 px-4'
-const main = 'h-11 w-full rounded-full bg-neutral-900 font-medium text-white disabled:opacity-40'
-const quiet = 'h-11 w-full rounded-full bg-neutral-100 font-medium'
+const main = 'btn btn-primary w-full'
+const quiet = 'btn btn-soft w-full'
 
 export function AccountButton() {
   const [account, setAccount] = useState(savedAccount)
@@ -73,16 +72,16 @@ export function AccountButton() {
   const title = screen === 'delete' ? 'Delete account' : account ? account.id : screen === 'up' ? 'Create account' : 'Sign in'
   return (
     <>
-      <button className="h-10 max-w-32 truncate whitespace-nowrap rounded-full bg-white px-4 text-sm shadow-sm" onClick={() => setOpen(true)}>
+      <button className="h-10 max-w-40 truncate whitespace-nowrap rounded-xl border border-neutral-200 bg-white px-4 text-sm font-semibold" onClick={() => setOpen(true)}>
         {account ? account.id : 'Sign in'}
       </button>
       {open && (
-        <div className="fixed inset-0 z-30 flex items-center justify-center overflow-y-auto bg-black/40 p-4" onPointerDown={(e) => e.target === e.currentTarget && close()}>
-          <div role="dialog" aria-modal="true" aria-label={title} className="w-full max-w-sm space-y-3 rounded-3xl bg-white p-5 shadow-xl">
-            <h2 className="text-xl font-semibold">{title}</h2>
+        <div className="fixed inset-0 z-30 flex items-end justify-center overflow-y-auto bg-neutral-900/50 p-3 backdrop-blur-sm sm:items-center" onPointerDown={(e) => e.target === e.currentTarget && close()}>
+          <div role="dialog" aria-modal="true" aria-label={title} className="sheet w-full max-w-sm space-y-3 rounded-[1.75rem] bg-white p-6 text-neutral-900 shadow-xl">
+            <h2 className="truncate text-2xl font-bold">{title}</h2>
             {account && screen !== 'delete' ? (
               <>
-                <p className="text-sm text-neutral-600">You are signed in. Your pictures are still saved on this device only.</p>
+                <p className="text-sm text-neutral-600">You are signed in. Finished paintings sync to this account.</p>
                 <button
                   className={main}
                   onClick={() => {
@@ -106,9 +105,9 @@ export function AccountButton() {
                 {screen === 'delete' ? (
                   <p className="text-sm text-neutral-600">This removes your account. Type your password to confirm.</p>
                 ) : (
-                  <input name="email" type="email" aria-label="Email" placeholder="Email" required autoComplete="email" autoCapitalize="none" autoCorrect="off" spellCheck={false} className={field} />
+                  <input name="email" type="email" aria-label="Email" placeholder="Email" required autoComplete="email" autoCapitalize="none" autoCorrect="off" spellCheck={false} className="field" />
                 )}
-                <input name="password" type="password" aria-label="Password" placeholder="Password" required minLength={screen === 'up' ? 8 : undefined} autoComplete={screen === 'up' ? 'new-password' : 'current-password'} className={field} />
+                <input name="password" type="password" aria-label="Password" placeholder="Password" required minLength={screen === 'up' ? 8 : undefined} autoComplete={screen === 'up' ? 'new-password' : 'current-password'} className="field" />
                 {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
                 <button className={main} disabled={busy}>
                   {busy ? 'Please wait…' : screen === 'delete' ? 'Delete my account' : screen === 'up' ? 'Create account' : 'Sign in'}

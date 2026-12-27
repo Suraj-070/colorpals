@@ -4,6 +4,7 @@ import { PaintCanvas } from '../canvas/PaintCanvas'
 import { NotebookScreen } from '../note/NotebookScreen'
 import { findPage, refreshPages, type Sheet } from '../pages/pages'
 import { Spinner } from '../ui/feedback'
+import { Logo } from '../ui/Logo'
 import type { Mode } from '../ui/Start'
 import { createSession, type Session } from './session'
 
@@ -81,26 +82,27 @@ export function RoomScreen({ roomId, mode, onLeave, onMode }: Props) {
     return (
       <main className="fixed inset-0 flex flex-col items-center justify-center gap-6 bg-neutral-100">
         <Spinner label="Joining the room…" />
-        <button className="h-11 rounded-full bg-white px-5" onClick={onLeave}>Back to pages</button>
+        <button className="btn btn-soft" onClick={onLeave}>Back to pages</button>
       </main>
     )
 
   return (
     <main className="fixed inset-0 flex items-center justify-center bg-neutral-100 p-6">
       <form
-        className="flex w-full max-w-xs flex-col gap-3"
+        className="card sheet flex w-full max-w-sm flex-col gap-3 p-6"
         onSubmit={(e) => {
           e.preventDefault()
           join()
         }}
       >
-        <h1 className="text-2xl font-semibold">Join the room</h1>
-        {roomId.length === 6 && <p className="font-mono text-xl tracking-[0.3em]">{roomId}</p>}
-        <input autoFocus maxLength={16} aria-label="Nickname" placeholder="Nickname" value={name} onChange={(e) => setName(e.target.value)} className="h-11 select-text rounded-xl bg-white px-4" />
-        <button className="h-11 rounded-full bg-neutral-900 font-medium text-white disabled:opacity-35" disabled={!name.trim() || !!session}>
+        <Logo className="mb-2" />
+        <h1 className="text-3xl font-bold">Join the room</h1>
+        {roomId.length === 6 && <p className="rounded-2xl bg-accent-soft py-3 text-center font-mono text-2xl font-bold tracking-[0.3em] text-accent">{roomId}</p>}
+        <input autoFocus maxLength={16} aria-label="Nickname" placeholder="Nickname" value={name} onChange={(e) => setName(e.target.value)} className="field" />
+        <button className="btn btn-primary" disabled={!name.trim() || !!session}>
           {session ? 'Joining…' : 'Join'}
         </button>
-        <button type="button" className="h-11 rounded-full bg-white" onClick={onLeave}>Back to pages</button>
+        <button type="button" className="btn btn-soft" onClick={onLeave}>Back to pages</button>
         {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
       </form>
     </main>

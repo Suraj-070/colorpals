@@ -34,7 +34,7 @@ export function ColorBar({ easy, color, recent, favorites, onPick, onToggleFavor
             key={name}
             role="tab"
             aria-selected={tab === name}
-            className={`h-8 shrink-0 rounded-full px-3 text-[0.8125rem] ${tab === name ? 'bg-neutral-900 text-white' : 'text-neutral-600'}`}
+            className={`h-8 shrink-0 rounded-full px-3 text-[0.8125rem] ${tab === name ? 'bg-neutral-900 font-semibold text-white' : 'text-neutral-600 hover:bg-neutral-100'}`}
             onClick={() => {
               setTab(name)
               if (name === 'Match') setMatched(matching(color))

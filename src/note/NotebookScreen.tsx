@@ -802,8 +802,8 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
     redraw()
   }
 
-  const button = 'flex h-11 min-w-11 shrink-0 flex-col items-center justify-center gap-0.5 rounded-2xl bg-neutral-100 px-1 text-[0.625rem] font-medium leading-none disabled:opacity-35'
-  const chosen = '!bg-neutral-900 text-white'
+  const button = 'flex h-11 min-w-11 shrink-0 flex-col items-center justify-center gap-0.5 rounded-xl bg-neutral-100 px-1 text-[0.625rem] font-semibold leading-none hover:bg-neutral-200 disabled:opacity-35'
+  const chosen = '!bg-accent text-white'
   // iPad Safari zooms the whole page for text under 16px, so draw big and scale down.
   const shownSize = edit ? edit.size * view.current.scale : 16
   const fontSize = Math.max(16, shownSize)

@@ -16,8 +16,12 @@ export function Avatar({ className }: { className: string }) {
   // Picked from the email, so it looks random but stays the same each visit.
   const pick = [...(account?.id ?? '')].reduce((sum, c) => sum + c.charCodeAt(0), 0)
   return (
-    <span aria-hidden className={`${round} font-semibold text-white`} style={{ background: account ? COLORS[pick % COLORS.length] : '#a3a3a3' }}>
-      {account ? (account.name || account.id)[0].toUpperCase() : '👤'}
+    <span aria-hidden className={`${round} font-semibold text-white`} style={{ background: account ? COLORS[pick % COLORS.length] : '#9f9db5' }}>
+      {account ? (account.name || account.id)[0].toUpperCase() : (
+        <svg viewBox="0 0 24 24" className="h-1/2 w-1/2" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+          <path d="M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM4 21c0-4 4-6 8-6s8 2 8 6" />
+        </svg>
+      )}
     </span>
   )
 }
