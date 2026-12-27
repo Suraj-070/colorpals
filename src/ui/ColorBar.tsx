@@ -1,10 +1,10 @@
 import { useState } from 'react'
 import { toast } from './feedback'
-import { fromPhoto, matching, PALETTES } from './palettes'
+import { fromPhoto, matching, PALETTES, shades } from './palettes'
 import { useScrollFade } from './useScrollFade'
 
-type Tab = 'Match' | 'Favorites' | 'Recent' | keyof typeof PALETTES
-const TABS: Tab[] = ['Match', 'Favorites', 'Recent', ...(Object.keys(PALETTES) as (keyof typeof PALETTES)[])]
+type Tab = 'Shades' | 'Match' | 'Favorites' | 'Recent' | keyof typeof PALETTES
+const TABS: Tab[] = ['Shades', 'Match', 'Favorites', 'Recent', ...(Object.keys(PALETTES) as (keyof typeof PALETTES)[])]
 
 interface Props {
   easy: boolean
@@ -19,7 +19,8 @@ export function ColorBar({ easy, color, recent, favorites, onPick, onToggleFavor
   const [tab, setTab] = useState<Tab>('Basics')
   // Kept while picking from the palette, or it would change under your finger.
   const [matched, setMatched] = useState<string[]>([])
-  const colors = tab === 'Match' ? matched : tab === 'Favorites' ? favorites : tab === 'Recent' ? recent : PALETTES[tab]
+  const [shaded, setShaded] = useState<string[]>([])
+  const colors = tab === 'Shades' ? shaded : tab === 'Match' ? matched : tab === 'Favorites' ? favorites : tab === 'Recent' ? recent : PALETTES[tab]
   const saved = favorites.includes(color)
   const tabFade = useScrollFade()
   const swatchFade = useScrollFade()
@@ -28,7 +29,7 @@ export function ColorBar({ easy, color, recent, favorites, onPick, onToggleFavor
   return (
     <div>
       <div ref={tabFade} role="tablist" className="flex gap-1 overflow-x-auto px-2 side:flex-wrap side:overflow-visible">
-        {TABS.filter((name) => !easy || name !== 'Match').map((name) => (
+        {TABS.filter((name) => !easy || (name !== 'Match' && name !== 'Shades')).map((name) => (
           <button
             key={name}
             role="tab"
@@ -37,6 +38,7 @@ export function ColorBar({ easy, color, recent, favorites, onPick, onToggleFavor
             onClick={() => {
               setTab(name)
               if (name === 'Match') setMatched(matching(color))
+              if (name === 'Shades') setShaded(shades(color))
             }}
           >
             {name === 'Favorites' ? 'Favourites' : name}

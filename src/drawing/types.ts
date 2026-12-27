@@ -5,6 +5,7 @@ export interface Stroke {
   userId: string
   tool: 'brush' | 'crayon' | 'marker' | 'pencil' | 'eraser' | 'fill' | 'clear' | 'glitter' | 'neon' | 'airbrush' | 'watercolor' | 'pattern' | 'gradient' | 'sticker' | 'shade' | 'light' | 'metallic' | 'holo' | 'smudge'
   back?: boolean // painted on the layer behind
+  lock?: [r: number, g: number, b: number, a: number] // only changes this colour
   mirror?: [copies: number, x: number, y: number] // repeated around this point
   color: string
   variant?: string // Pro mode: which pencil or brush

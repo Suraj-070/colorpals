@@ -20,6 +20,8 @@ import { createEngine, type Engine, type Options } from './engine'
 import { artistName, keepWork, newWork } from '../storage/works'
 import { loadFrames, saveFrames } from '../storage/db'
 import { Replay } from '../ui/Replay'
+import { MyBrushes } from '../ui/MyBrushes'
+import { Reference } from '../ui/Reference'
 
 function useStored(key: string) {
   const [value, setValue] = useState<string[]>(() => {
@@ -129,6 +131,11 @@ export function PaintCanvas({ page, mode, onBack, onMode, room, onShare }: Props
   const [followed, setFollowed] = useState<string>() // userId
   const [replay, setReplay] = useState<Blob[]>()
   const frames = useRef<Blob[]>([])
+  const [lock, setLock] = useState(false) // only change the colour a stroke starts on
+  const [brushes, setBrushes] = useState(false)
+  const [reference, setReference] = useState<string>() // object URL of the pinned picture
+  const referenceInput = useRef<HTMLInputElement>(null)
+  useEffect(() => () => void (reference && URL.revokeObjectURL(reference)), [reference])
   const [paper, setPaper] = useState<Texture>(() => {
     try {
       const saved = localStorage.getItem('colorpals.paper')
@@ -148,7 +155,7 @@ export function PaintCanvas({ page, mode, onBack, onMode, room, onShare }: Props
     }
   }
   const optionsRef = useRef<Options>({ ...options, size: sizes[options.tool] })
-  optionsRef.current = { ...options, variant: variantOf(tool), tool, size: sizes[tool], opacity: easy ? 1 : options.opacity, smoothing: easy ? 0.5 : options.smoothing, inside: easy || options.inside, mirror: pro ? mirror : 0, snap: pro, rotate: pro, back: pro && back, locked }
+  optionsRef.current = { ...options, variant: variantOf(tool), tool, size: sizes[tool], opacity: easy ? 1 : options.opacity, smoothing: easy ? 0.5 : options.smoothing, inside: easy || options.inside, mirror: pro ? mirror : 0, snap: pro, rotate: !easy, lock: !easy && lock, back: pro && back, locked }
 
   const [ready, setReady] = useState(false)
   const [preview, setPreview] = useState<number>() // on-screen brush width, while the size is changing
@@ -259,8 +266,9 @@ export function PaintCanvas({ page, mode, onBack, onMode, room, onShare }: Props
   const more = [
     ...(pro ? [{ label: `Paper: ${TEXTURES[paper]}`, icon: <Icon name="lines" />, onClick: nextPaper }] : []),
     { label: 'Time-lapse replay', icon: <Icon name="redo" />, onClick: () => (frames.current.length > 1 ? setReplay([...frames.current]) : toast('Paint a few strokes first.')) },
-    ...(pro
+    ...(!easy
       ? [
+          { label: 'Reference picture', icon: <Icon name="lines" />, onClick: () => referenceInput.current?.click() },
           { label: 'Turn page', icon: <Icon name="redo" />, onClick: () => engine.current?.turnPage() },
           { label: 'Straighten page', icon: <Icon name="undo" />, onClick: () => engine.current?.straighten() },
         ]
@@ -299,18 +307,6 @@ export function PaintCanvas({ page, mode, onBack, onMode, room, onShare }: Props
           )}
         </div>
         <div className="flex gap-0.5 sm:gap-1">
-          {pro && (
-            <button className={`${button} ${mirror ? '!bg-neutral-900 text-white' : ''}`} title="Mirror painting" aria-pressed={!!mirror} onClick={() => setMirror(mirror === 0 ? 4 : mirror === 8 ? 0 : mirror + 2)}>
-              <span aria-hidden="true" className="text-base">❋</span>
-              {mirror ? `Mirror ${mirror}` : 'Mirror'}
-            </button>
-          )}
-          {pro && (
-            <button className={`${button} ${back ? '!bg-neutral-900 text-white' : ''}`} title="Which layer you paint on" aria-pressed={back} onClick={() => { setBack(!back); toast(back ? 'Painting on the front layer' : 'Painting behind your other paint') }}>
-              <span aria-hidden="true" className="text-base">▤</span>
-              {back ? 'Behind' : 'Front'}
-            </button>
-          )}
           {!easy && (
             <button className={`${button} ${options.inside ? '!bg-neutral-900 text-white' : ''}`} title="Stay inside the lines" aria-pressed={options.inside} onClick={() => set({ inside: !options.inside })}>
               {item('lines', 'Inside')}
@@ -347,6 +343,68 @@ export function PaintCanvas({ page, mode, onBack, onMode, room, onShare }: Props
           tool={tool}
           color={options.color}
           width={() => sizes[tool] * (engine.current?.zoomLevel() ?? 1)}
+        />
+        {/* Beside the page, so the header keeps room for the mode menu on small phones. */}
+        {!easy && (
+          <div className="absolute right-2 top-2 flex flex-col gap-1 rounded-2xl bg-white/90 p-1 shadow" onPointerDown={(e) => e.stopPropagation()} onPointerMove={(e) => e.stopPropagation()}>
+            {pro && (
+              <button className={`${button} ${mirror ? '!bg-neutral-900 text-white' : ''}`} title="Mirror painting" aria-pressed={!!mirror} onClick={() => setMirror(mirror === 0 ? 4 : mirror === 8 ? 0 : mirror + 2)}>
+                <span aria-hidden="true" className="text-base">❋</span>
+                {mirror ? `Mirror ${mirror}` : 'Mirror'}
+              </button>
+            )}
+            {pro && (
+              <button className={`${button} ${back ? '!bg-neutral-900 text-white' : ''}`} title="Which layer you paint on" aria-pressed={back} onClick={() => { setBack(!back); toast(back ? 'Painting on the front layer' : 'Painting behind your other paint') }}>
+                <span aria-hidden="true" className="text-base">▤</span>
+                {back ? 'Behind' : 'Front'}
+              </button>
+            )}
+              {!easy && (
+              <button className={button} title="My brushes" aria-pressed={brushes} onClick={() => setBrushes(!brushes)}>
+                <span aria-hidden="true" className="text-base">✎</span>
+                Brushes
+              </button>
+            )}
+              {!easy && (
+              <button className={`${button} ${lock ? '!bg-neutral-900 text-white' : ''}`} title="Lock a colour" aria-pressed={lock} onClick={() => { setLock(!lock); toast(lock ? 'Colour lock off' : 'Only the colour you start on will change') }}>
+                <span aria-hidden="true" className="text-base">⊘</span>
+                Lock
+              </button>
+            )}
+          </div>
+        )}
+        {!easy && brushes && (
+          <MyBrushes
+            current={{ tool, size: sizes[tool], opacity: options.opacity, color: options.color }}
+            onClose={() => setBrushes(false)}
+            onPick={(brush) => {
+              setSizes((all) => ({ ...all, [brush.tool]: brush.size }))
+              set({ tool: brush.tool, opacity: brush.opacity, color: brush.color })
+              setBrushes(false)
+            }}
+          />
+        )}
+        {!easy && reference && (
+          <Reference
+            src={reference}
+            onClose={() => setReference(undefined)}
+            onColor={(color) => {
+              set(blending ? { color2: color } : { color, tool: options.tool === 'eraser' ? 'crayon' : options.tool })
+              toast('Colour picked')
+            }}
+          />
+        )}
+        <input
+          ref={referenceInput}
+          type="file"
+          accept="image/*"
+          aria-label="Choose a reference picture"
+          className="hidden"
+          onChange={(e) => {
+            const file = e.target.files?.[0]
+            e.target.value = ''
+            if (file) setReference(URL.createObjectURL(file))
+          }}
         />
         <ToolExtras
           options={{ ...options, tool, size: sizes[tool] }}

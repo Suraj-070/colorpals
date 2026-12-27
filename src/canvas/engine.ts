@@ -8,6 +8,7 @@ import { LINE, PAGE_H as SHEET_H, PAGE_W as SHEET_W, type Sheet } from '../pages
 import { loadArtwork, saveArtwork } from '../storage/db'
 import { snapShape } from '../drawing/snap'
 import { smudge } from '../drawing/smudge'
+import { lockMask } from '../drawing/lock'
 import { ahead } from '../drawing/predict'
 import { paperPattern, type Texture } from '../drawing/texture'
 
@@ -29,6 +30,7 @@ export interface Options {
   mirror?: number // Pro: copies of each stroke around the centre
   snap?: boolean // Pro: hold still to straighten a line or circle
   back?: boolean // Pro: paint on the layer behind
+  lock?: boolean // only change the colour the stroke starts on
   rotate?: boolean // Pro: two fingers also turn the page
   locked?: boolean // the room host stopped painting; zoom and pan still work
 }
@@ -215,6 +217,33 @@ export function createEngine(
   }
   const toPage = (x: number, y: number) => turn(x - view.x, y - view.y, -view.angle, 1 / view.scale)
 
+  /** Trims the stroke on scratch to the locked colour, judged by what is on target now. */
+  const keepColor = (target: CanvasRenderingContext2D, stroke: Stroke) => {
+    const pad = stroke.size + 4
+    const xs = stroke.points.map((p) => p[0])
+    const ys = stroke.points.map((p) => p[1])
+    const x = Math.max(0, Math.floor((Math.min(...xs) - pad) * RES))
+    const y = Math.max(0, Math.floor((Math.min(...ys) - pad) * RES))
+    const w = Math.min(PAGE_W * RES, Math.ceil((Math.max(...xs) + pad) * RES)) - x
+    const h = Math.min(PAGE_H * RES, Math.ceil((Math.max(...ys) + pad) * RES)) - y
+    if (w <= 0 || h <= 0) return
+    scratch.globalCompositeOperation = 'destination-in'
+    scratch.drawImage(lockMask(target, stroke.lock!, x, y, w, h), x / RES, y / RES, w / RES, h / RES)
+    scratch.globalCompositeOperation = 'source-over'
+  }
+  // For previews: the whole page at half detail, worked out once per stroke.
+  const locks = new Map<string, HTMLCanvasElement>()
+  const previewLock = (stroke: Stroke) => {
+    let found = locks.get(stroke.id)
+    if (!found) {
+      const small = offscreen(PAGE_W, PAGE_H)
+      small.drawImage((stroke.back ? behind().bitmap : bitmap).canvas, 0, 0, PAGE_W, PAGE_H)
+      found = lockMask(small, stroke.lock!, 0, 0, PAGE_W, PAGE_H)
+      locks.set(stroke.id, found)
+    }
+    return found
+  }
+
   const paintStroke = (target: CanvasRenderingContext2D, stroke: Stroke) => {
     if (stroke.tool === 'clear') return clear(target)
     if (stroke.tool === 'smudge') {
@@ -237,6 +266,7 @@ export function createEngine(
       scratch.fillRect(0, 0, PAGE_W, PAGE_H)
     } else drawStroke(scratch, stroke, true)
     if (stroke.regionClip) clip(scratch, stroke.regionClip)
+    if (stroke.lock) keepColor(target, stroke)
     target.globalAlpha = stroke.opacity
     // Marker ink darkens whatever is already under it.
     target.globalCompositeOperation =
@@ -408,6 +438,11 @@ export function createEngine(
   const preview = (ctx: CanvasRenderingContext2D, stroke: Stroke) => {
     drawStroke(ctx, stroke, false)
     if (stroke.regionClip) clip(ctx, stroke.regionClip)
+    if (stroke.lock) {
+      ctx.globalCompositeOperation = 'destination-in'
+      ctx.drawImage(previewLock(stroke), 0, 0, PAGE_W, PAGE_H)
+      ctx.globalCompositeOperation = 'source-over'
+    }
     if (stroke.tool === 'shade' || stroke.tool === 'light') {
       ctx.globalCompositeOperation = 'destination-in'
       ctx.drawImage((stroke.back ? behind().bitmap : bitmap).canvas, 0, 0, PAGE_W, PAGE_H)
@@ -516,6 +551,7 @@ export function createEngine(
   const receive = (stroke: Stroke) => {
     const theirs = others.get(stroke.userId)
     if (theirs && theirs.stroke?.id === stroke.id) theirs.stroke = null
+    locks.delete(stroke.id)
     if (pending.delete(stroke.id)) bake()
     else if (!strokes.some((s) => s.id === stroke.id)) {
       if (pending.size) {
@@ -739,6 +775,14 @@ export function createEngine(
     return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, dist: Math.hypot(a.x - b.x, a.y - b.y) || 1, angle: Math.atan2(b.y - a.y, b.x - a.x) }
   }
 
+  /** The paint under a spot, on one layer: the most solid pixel nearby, as grain leaves holes. */
+  const colorAt = (x: number, y: number, back?: boolean): [number, number, number, number] => {
+    const { data } = (back ? behind().bitmap : bitmap).getImageData(Math.max(0, x * RES - 4), Math.max(0, y * RES - 4), 9, 9)
+    let best = 0
+    for (let i = 4; i < data.length; i += 4) if (data[i + 3] > data[best + 3]) best = i
+    return data[best + 3] < 40 ? [0, 0, 0, 0] : [data[best], data[best + 1], data[best + 2], data[best + 3]]
+  }
+
   // Most solid pixel nearby (grain leaves holes), as it looks on the paper or photo.
   const sample = (x: number, y: number) => {
     const both = offscreen(9, 9)
@@ -787,6 +831,7 @@ export function createEngine(
     clearTimeout(press)
     clearTimeout(guessTimer)
     guess = []
+    locks.clear()
     if (active) room?.live({ cancel: true })
     picking = null
     active = null
@@ -862,7 +907,7 @@ export function createEngine(
     const point = toPoint(e)
     const [x, y] = [Math.floor(point[0]), Math.floor(point[1])]
     if (!regions || x < 0 || y < 0 || x >= PAGE_W || y >= PAGE_H) return
-    const { tool, variant, color, color2, shape, angle, size, opacity, smoothing, inside, mirror, back } = options.current
+    const { tool, variant, color, color2, shape, angle, size, opacity, smoothing, inside, mirror, back, lock } = options.current
     const fills = tool === 'fill' || tool === 'gradient'
     if (tool === 'eyedropper') {
       picking = { pointerId: e.pointerId, x, y } // picked on lift, so a pinch picks nothing
@@ -896,6 +941,7 @@ export function createEngine(
         order: null,
       },
     }
+    if (lock && !mirrored && !fills && tool !== 'sticker' && tool !== 'smudge') active.stroke.lock = colorAt(x, y, back)
     if (tool === 'smudge') {
       const copy = offscreen(PAGE_W * RES, PAGE_H * RES)
       copy.drawImage((back ? behind().bitmap : bitmap).canvas, 0, 0)

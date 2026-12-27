@@ -129,6 +129,7 @@ function clean(s, userId) {
     ...(SHAPES.includes(s.shape) && { shape: s.shape }),
     ...(num(s.angle, 0, 360) && { angle: s.angle }),
     ...(s.back === true && { back: true }),
+    ...(Array.isArray(s.lock) && s.lock.length === 4 && s.lock.every((n) => num(n, 0, 255)) && { lock: s.lock }),
     ...(Array.isArray(s.mirror) && s.mirror.length === 3 && [4, 6, 8].includes(s.mirror[0]) && s.mirror.every((n) => num(n, 0, 3000)) && { mirror: s.mirror }),
     id: text(s.id, 40), userId, tool: s.tool, color: s.color, size: s.size, opacity: s.opacity,
     smoothing: num(s.smoothing, 0, 1) ? s.smoothing : 0.5, points: s.points,

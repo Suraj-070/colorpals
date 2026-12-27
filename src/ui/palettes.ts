@@ -54,3 +54,10 @@ export async function fromPhoto(file: Blob) {
   }
   return picked.map(hex)
 }
+
+/** The colour in hand from very light to very dark. */
+export function shades(color: string) {
+  const own = [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16))
+  const toward = (end: number, t: number) => hex(own.map((v) => v + (end - v) * t))
+  return [...new Set([...[0.8, 0.6, 0.4, 0.2].map((t) => toward(255, t)), color, ...[0.15, 0.3, 0.45, 0.6, 0.75].map((t) => toward(0, t))])]
+}
