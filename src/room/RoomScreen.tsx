@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
+import { savedAccount } from '../account/api'
 import { PaintCanvas } from '../canvas/PaintCanvas'
 import { NotebookScreen } from '../note/NotebookScreen'
 import { findPage, refreshPages, type Sheet } from '../pages/pages'
+import { Spinner } from '../ui/feedback'
 import type { Mode } from '../ui/Start'
 import { createSession, type Session } from './session'
 
@@ -14,18 +16,22 @@ interface Props {
 
 export function RoomScreen({ roomId, mode, onLeave, onMode }: Props) {
   const saved = `colorpals.name.${roomId}` // per tab, so a refresh rejoins
+  // Signed in with Google: we know your name. An email address is only suggested, since others see it.
+  const [account] = useState(savedAccount)
   const [name, setName] = useState(() => {
+    const known = account?.name?.slice(0, 16)
     try {
-      return sessionStorage.getItem(saved) ?? localStorage.getItem('colorpals.nickname') ?? ''
+      return sessionStorage.getItem(saved) ?? known ?? localStorage.getItem('colorpals.nickname') ?? account?.id.split('@')[0].slice(0, 16) ?? ''
     } catch {
-      return ''
+      return known ?? ''
     }
   })
   const [remembered] = useState(() => {
     try {
-      return !!sessionStorage.getItem(saved) // only a refresh rejoins by itself
+      // A name they have joined with before counts too, so they are asked only once.
+      return !!account?.name || !!sessionStorage.getItem(saved) || !!localStorage.getItem('colorpals.nickname')
     } catch {
-      return false
+      return !!account?.name
     }
   })
   const rejoined = useRef(false)
@@ -50,7 +56,7 @@ export function RoomScreen({ roomId, mode, onLeave, onMode }: Props) {
       if (!page) throw new Error('This page is not available.')
       try {
         sessionStorage.setItem(saved, name.trim())
-        localStorage.setItem('colorpals.nickname', name.trim())
+        if (!account) localStorage.setItem('colorpals.nickname', name.trim())
       } catch {
         // private mode: ask again after a refresh
       }
@@ -70,6 +76,14 @@ export function RoomScreen({ roomId, mode, onLeave, onMode }: Props) {
 
   if (joined?.page.id === 'notebook') return <NotebookScreen room={joined.session} onBack={onLeave} />
   if (joined) return <PaintCanvas page={joined.page} mode={mode} room={joined.session} onBack={onLeave} onMode={onMode} />
+
+  if (remembered && !error)
+    return (
+      <main className="fixed inset-0 flex flex-col items-center justify-center gap-6 bg-neutral-100">
+        <Spinner label="Joining the room…" />
+        <button className="h-11 rounded-full bg-white px-5" onClick={onLeave}>Back to pages</button>
+      </main>
+    )
 
   return (
     <main className="fixed inset-0 flex items-center justify-center bg-neutral-100 p-6">
