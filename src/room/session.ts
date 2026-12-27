@@ -66,7 +66,7 @@ export interface Status {
 const server = () => io(import.meta.env.VITE_SERVER_URL ?? '/', { reconnectionDelayMax: 2000 })
 const hostKey = (room: string) => `colorpals.host.${room}`
 
-export function createRoom(pageId: string, picture?: Picture, art?: { paint?: ArrayBuffer; back?: ArrayBuffer; strokes: Stroke[] }) {
+export function createRoom(pageId: string, picture?: Picture, art?: { paint?: ArrayBuffer; back?: ArrayBuffer; strokes: Stroke[]; inks?: Ink[]; paper?: PaperStyle }) {
   const socket = server()
   return new Promise<string>((resolve, reject) => {
     const key = userKey()
@@ -112,6 +112,7 @@ export function createSession(room: string, name: string) {
   }
   // Writing the server has not confirmed yet: sent again after a reconnect.
   const unsent = new Map<number, Ink>()
+  const unremoved = new Set<number>() // erased while the line was down
   let handlers: RoomHandlers | null = null
   let notes: NoteHandlers | null = null
   let joined = false
@@ -142,7 +143,10 @@ export function createSession(room: string, name: string) {
       const inks = reply.strokes as unknown as Ink[]
       for (const ink of inks) unsent.delete(ink.id)
       const waiting = [...unsent.values()]
-      notes.reset([...inks, ...waiting.map((ink) => ({ ...ink, userId: reply.userId }))], reply.userId, reply.paper)
+      const kept = inks.filter((ink) => !unremoved.has(ink.id))
+      for (const id of unremoved) socket.emit('unink', { id })
+      unremoved.clear()
+      notes.reset([...kept, ...waiting.map((ink) => ({ ...ink, userId: reply.userId }))], reply.userId, reply.paper)
       for (const ink of waiting) socket.emit('ink', ink)
     })
   }
@@ -221,10 +225,12 @@ export function createSession(room: string, name: string) {
     },
     addInk: (ink: Ink) => {
       unsent.set(ink.id, ink)
+      unremoved.delete(ink.id)
       send('ink', ink)
     },
     removeInk: (id: number) => {
       unsent.delete(id)
+      if (!joined) unremoved.add(id)
       send('unink', { id })
     },
     setPaper: (paper: PaperStyle) => send('paper', { paper }),

@@ -148,7 +148,15 @@ function cleanInk(s, userId) {
   const doodle = s.tool === 'doodle'
   if (doodle && !['crayon', 'neon', 'glitter', 'pattern', 'sticker'].includes(s.kind)) return null
   if (typed && (typeof s.text !== 'string' || !s.text || s.text.length > 2000 || !num(s.line, 10, 400) || s.points.length !== 1)) return null
-  return { ...(PAPERS.includes(s.paper) && { paper: s.paper }), ...(typed && { text: s.text, line: s.line, ...(num(s.wrap, 20, 2000) && { wrap: s.wrap }), ...(/^[a-z]{1,20}$/.test(s.font) && { font: s.font }) }), ...(doodle && { kind: s.kind, ...(/^[a-z]{1,20}$/.test(s.shape) && { shape: s.shape }) }), id: s.id, userId, tool: s.tool, color: s.color, size: s.size, pen: !!s.pen, thinning: num(s.thinning, 0, 1) ? s.thinning : 0.5, smooth: num(s.smooth, 0, 20) ? Math.round(s.smooth) : 0, points: s.points }
+  const flags = typed && Object.fromEntries(['bold', 'italic', 'underline', 'strike'].filter((k) => s[k] === true).map((k) => [k, true]))
+  const style = typed && {
+    ...flags,
+    ...(['center', 'right'].includes(s.align) && { align: s.align }),
+    ...(['bullet', 'number', 'check'].includes(s.list) && { list: s.list }),
+    ...(Array.isArray(s.checked) && s.checked.length <= 500 && s.checked.every((n) => Number.isInteger(n) && n >= 0) && { checked: s.checked }),
+    ...(/^#[0-9a-f]{6}$/i.test(s.mark) && { mark: s.mark }),
+  }
+  return { ...style, ...(PAPERS.includes(s.paper) && { paper: s.paper }), ...(typed && { text: s.text, line: s.line, ...(num(s.wrap, 20, 2000) && { wrap: s.wrap }), ...(/^[a-z]{1,20}$/.test(s.font) && { font: s.font }) }), ...(doodle && { kind: s.kind, ...(/^[a-z]{1,20}$/.test(s.shape) && { shape: s.shape }) }), id: s.id, userId, tool: s.tool, color: s.color, size: s.size, pen: !!s.pen, thinning: num(s.thinning, 0, 1) ? s.thinning : 0.5, smooth: num(s.smooth, 0, 20) ? Math.round(s.smooth) : 0, points: s.points }
 }
 
 const bytes = (picture) => (picture?.photo?.length ?? 0) + (picture?.outline?.length ?? 0)
@@ -202,7 +210,17 @@ io.on('connection', (socket) => {
     // The host's own painting so far, so the room does not start blank.
     const strokes = (Array.isArray(art?.strokes) ? art.strokes.slice(-MAX_CARRIED) : []).map((s) => clean(s, hostId)).filter(Boolean)
     strokes.forEach((s, i) => (s.order = i + 1))
+    // A notebook opens with everything already written in it.
+    if (pageId === 'notebook' && Array.isArray(art?.inks)) {
+      if (art.inks.length > MAX_INKS) return ack({ error: 'This notebook is too full to share. Clear some paper first.' })
+      for (const ink of art.inks) {
+        const found = cleanInk(ink, hostId)
+        if (found) strokes.push(found)
+      }
+      strokes.forEach((s, i) => (s.order = i + 1))
+    }
     rooms.set(id, { pageId: text(pageId, 40), picture, paint, back, strokes, order: strokes.length, hostId, locked: false, banned: new Set() })
+    if (pageId === 'notebook' && PAPERS.includes(art?.paper)) rooms.get(id).paper = art.paper
     expire(id)
     if (picture && images)
       rooms.get(id).stored = await images.put(id, picture).catch((error) => console.warn('Saving a photo failed:', error.message))

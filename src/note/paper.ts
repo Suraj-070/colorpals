@@ -51,6 +51,12 @@ const BASE: Partial<Record<PaperStyle, [every: number, at: number]>> = {
   dots: [28, -5],
 }
 
+/** Distance between typed lines of this size on this paper. */
+export function lineFor(style: PaperStyle, size: number) {
+  const every = style === 'journal' ? 36 : BASE[style]?.[0]
+  return every ? Math.ceil((size * 1.15) / every) * every : size * 1.4
+}
+
 /** Line up a new piece of text with the paper under it. */
 export function seatText(style: PaperStyle, x: number, y: number, size: number) {
   const base = BASE[style]

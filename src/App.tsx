@@ -4,7 +4,7 @@ import { NotebookScreen } from './note/NotebookScreen'
 import { findPage, pagesVersion, watchPages, type Sheet } from './pages/pages'
 import { RoomScreen } from './room/RoomScreen'
 import { createRoom } from './room/session'
-import { loadArtwork, loadPhoto } from './storage/db'
+import { loadArtwork, loadNotebook, loadPhoto } from './storage/db'
 import { ask, Feedback, Spinner, toast } from './ui/feedback'
 import { Library } from './ui/Library'
 import { Profile } from './ui/Profile'
@@ -124,10 +124,13 @@ function Screens() {
     }
   }
   const shareNotebook = async () => {
-    if (!(await ask('Start a shared notebook? It begins blank, and your own notes stay private.', 'Start'))) return
+    if (!(await ask('Write together? Friends who join will see everything in your notebook.', 'Start'))) return
     setSharing(true)
     try {
-      goTo(await createRoom('notebook'))
+      const mine = await loadNotebook()
+      // Older notes did not record their paper: they are on the one in use.
+      const inks = mine?.inks.map((ink) => ({ ...ink, paper: ink.paper ?? mine.paper ?? 'blank' }))
+      goTo(await createRoom('notebook', undefined, mine && { strokes: [], inks, paper: mine.paper }))
     } catch (error) {
       toast((error as Error).message)
     } finally {

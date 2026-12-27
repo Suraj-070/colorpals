@@ -5,15 +5,53 @@ import type { Session, Status } from '../room/session'
 import { loadNotebook, saveNotebook } from '../storage/db'
 import { ask, toast } from '../ui/feedback'
 import { Icon } from '../ui/Icons'
-import { boundsOf, forgetShapes, paintInk, shapeOf, textRows, textWidth, touches, type Ink } from './ink'
+import { boundsOf, boxAt, forgetShapes, indentOf, paintInk, shapeOf, textRows, textWidth, touches, type Ink } from './ink'
+import { figure, FIGURES, type Figure } from './shapes'
 import { familyOf, FONTS, loadFonts } from './fonts'
 import { drawJournal, PAGE, pageAt, pageTop, seatOnPage } from './journal'
 import { makePdf } from './pdf'
-import { drawPaper, PAPERS, seatText, type PaperStyle } from './paper'
+import { drawPaper, lineFor, PAPERS, seatText, type PaperStyle } from './paper'
 import { SHAPE_NAMES, type Shape } from '../drawing/shapes'
 import { SHAPE_ICONS } from '../ui/ToolExtras'
 
-type Tool = 'pen' | 'highlighter' | 'text' | 'eraser' | 'doodle' | 'sticker'
+type Tool = 'pen' | 'highlighter' | 'text' | 'eraser' | 'shape' | 'doodle' | 'sticker'
+const TOOLS = [
+  { id: 'pen', name: 'Pen', icon: 'pen' },
+  { id: 'highlighter', name: 'Marker', icon: 'marker' },
+  { id: 'text', name: 'Text', icon: 'type' },
+  { id: 'shape', name: 'Shapes', icon: 'shapes' },
+  { id: 'eraser', name: 'Eraser', icon: 'eraser' },
+  { id: 'doodle', name: 'Doodle', icon: 'brush' },
+  { id: 'sticker', name: 'Sticker', icon: 'sticker' },
+] as const
+const HEADINGS = [
+  { name: 'Title', size: 44, bold: true },
+  { name: 'Heading', size: 32, bold: true },
+  { name: 'Body', size: 24, bold: false },
+  { name: 'Small', size: 18, bold: false },
+]
+const LISTS = [
+  { id: 'bullet', name: 'Bulleted list', label: '•' },
+  { id: 'number', name: 'Numbered list', label: '1.' },
+  { id: 'check', name: 'Checklist', label: '☑' },
+] as const
+const ALIGNS = [
+  { id: undefined, name: 'Align left', d: 'M4 6h16M4 12h10M4 18h13' },
+  { id: 'center', name: 'Centre', d: 'M4 6h16M7 12h10M6 18h12' },
+  { id: 'right', name: 'Align right', d: 'M4 6h16M10 12h10M7 18h13' },
+] as const
+const STYLES = [
+  { id: 'bold', name: 'Bold', label: 'B', look: 'font-extrabold' },
+  { id: 'italic', name: 'Italic', label: 'I', look: 'italic font-serif' },
+  { id: 'underline', name: 'Underline', label: 'U', look: 'underline' },
+  { id: 'strike', name: 'Strikethrough', label: 'S', look: 'line-through' },
+] as const
+const MARKS = ['#ffea00', '#39ff14', '#00e5ff', '#ff6fb5']
+type Format = Pick<Ink, 'bold' | 'italic' | 'underline' | 'strike' | 'align' | 'list' | 'mark' | 'checked'>
+type Editing = Format & { x: number; y: number; line: number; size: number; color: string; font: string; wrap?: number; old?: Ink }
+/** Only the settings that are on, so saved text stays small. */
+const formatOf = (f: Format): Format =>
+  Object.fromEntries((['bold', 'italic', 'underline', 'strike', 'align', 'list', 'mark', 'checked'] as const).flatMap((k) => (f[k] ? [[k, f[k]]] : [])))
 const DOODLES = ['crayon', 'neon', 'glitter', 'pattern'] as const
 const BRIGHT = ['#e5484d', '#ff9f1c', '#30a46c', '#2f6fed', '#8e4ec6', '#ff6fb5', '#1c1c1e']
 const PAPER = '#fdfcf8'
@@ -23,9 +61,10 @@ const COLORS = {
   text: ['#1c1c1e', '#2f6fed', '#e5484d', '#30a46c', '#8e4ec6'],
   highlighter: ['#ffea00', '#39ff14', '#00e5ff', '#ff6fb5', '#ff9f1c'],
   doodle: BRIGHT,
+  shape: ['#1c1c1e', '#2f6fed', '#e5484d', '#30a46c', '#8e4ec6'],
   sticker: BRIGHT,
 }
-const RANGE = { pen: [1, 20, 0.5], highlighter: [8, 48, 1], eraser: [6, 60, 1], text: [14, 60, 2], doodle: [6, 60, 1], sticker: [30, 200, 5] }
+const RANGE = { pen: [1, 20, 0.5], highlighter: [8, 48, 1], eraser: [6, 60, 1], text: [14, 60, 2], doodle: [6, 60, 1], shape: [1, 20, 0.5], sticker: [30, 200, 5] }
 const SMOOTH = [
   { label: 'Off', passes: 0 },
   { label: 'Medium', passes: 3 },
@@ -44,9 +83,14 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
   useEffect(() => room?.watch(setStatus), [room])
   const [panel, setPanel] = useState(false)
   // In a room you can only write while connected and not locked out.
-  const locked = !!room && (!status?.online || !!status.gone || (status.locked && !status.host))
+  const locked = !!room && (!status || !!status.gone || (status.locked && !status.host))
   const me = useRef('')
-  const others = useRef(new Map<string, { name: string; ink: Ink | null; cursor?: [number, number] }>())
+  const others = useRef(new Map<string, { name: string; ink: Ink | null; cursor?: [number, number]; at?: [number, number] }>())
+  // You can keep writing while the line is down: it is sent when you are back.
+  const hosting = useRef(false)
+  hosting.current = !!status?.host
+  const keep = useRef<{ own: Ink[]; seen: Set<number> } | null>(null) // the host's notebook on this device
+  const keepTimer = useRef(0)
   const sent = useRef({ at: 0, points: 0 })
   const style = useRef<PaperStyle>('blank')
   const leaf = useRef(0) // the journal page that is open
@@ -60,7 +104,8 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
   const done = useRef<Change[]>([])
   const undone = useRef<Change[]>([])
   const view = useRef({ x: 0, y: 0, scale: 1 }) // screen = paper * scale + (x, y)
-  const drawing = useRef<{ id: number; ink: Ink | null; erased: Ink[]; ahead: Ink['points']; page: number | null } | null>(null)
+  const drawing = useRef<{ id: number; ink: Ink | null; erased: Ink[]; ahead: Ink['points']; page: number | null; from?: [number, number] } | null>(null)
+  const moving = useRef<{ old: Ink; now: Ink } | null>(null) // typed text being dragged
   const dragging = useRef<number | null>(null) // a pointer pulling the journal from the desk
   const fingers = useRef(new Map<number, { x: number; y: number }>())
   const frame = useRef(0)
@@ -68,10 +113,13 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
   const loaded = useRef(false)
   const [ready, setReady] = useState(false)
   const [tool, setTool] = useState<Tool>('pen')
-  const [color, setColor] = useState({ pen: COLORS.pen[0], highlighter: COLORS.highlighter[0], text: COLORS.text[0], doodle: BRIGHT[0], sticker: BRIGHT[1] })
-  const [size, setSize] = useState({ pen: 4, highlighter: 22, eraser: 16, text: 24, doodle: 24, sticker: 90 })
+  const [color, setColor] = useState({ pen: COLORS.pen[0], highlighter: COLORS.highlighter[0], text: COLORS.text[0], doodle: BRIGHT[0], shape: COLORS.pen[0], sticker: BRIGHT[1] })
+  const [size, setSize] = useState({ pen: 4, highlighter: 22, eraser: 16, text: 24, doodle: 24, shape: 4, sticker: 90 })
   const [kind, setKind] = useState<(typeof DOODLES)[number]>('crayon')
   const [shape, setShape] = useState<Shape>('star')
+  const [fig, setFig] = useState<Figure>('line')
+  const [format, setFormat] = useState<Format>({})
+  const [menu, setMenu] = useState(false)
   const [font, setFont] = useState(() => {
     try {
       return localStorage.getItem('colorpals.font') ?? 'caveat'
@@ -113,10 +161,12 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
     }
   }
   // The box being typed in, if any.
-  const [edit, setEdit] = useState<{ x: number; y: number; line: number; size: number; color: string; font: string; wrap?: number; old?: Ink }>()
+  const [edit, setEdit] = useState<Editing>()
+  const editNow = useRef<Editing | undefined>(undefined)
+  editNow.current = edit
   const box = useRef<HTMLTextAreaElement>(null)
   const editing = useRef<Ink | undefined>(undefined)
-  const tap = useRef<{ id: number; x: number; y: number; dragged: boolean } | null>(null)
+  const tap = useRef<{ id: number; x: number; y: number; dragged: boolean; text?: Ink } | null>(null)
   const [history, setHistory] = useState({ undo: false, redo: false })
   // Once a stylus is used, fingers only move the paper.
   const [fingerDraws, setFingerDraws] = useState(() => {
@@ -134,10 +184,6 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
       // private mode: keep it for this visit only
     }
   }
-
-  useEffect(() => {
-    if (paperStyle !== 'blank' && (tool === 'doodle' || tool === 'sticker')) setTool('pen')
-  }, [paperStyle, tool])
 
   const context = (canvas: HTMLCanvasElement) => {
     const ctx = canvas.getContext('2d')!
@@ -196,7 +242,7 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
     else drawPaper(ctx, style.current, left, up, right, down)
     for (const ink of inks.current) {
       if (!onPaper(ink) || !onLeaf(ink)) continue
-      if (ink.id === editing.current?.id) continue // shown by the typing box
+      if (ink.id === editing.current?.id || ink.id === moving.current?.old.id) continue // shown by the typing box, or being dragged
       const { box } = shapeOf(ink)
       if (box.x1 > left && box.x0 < right && box.y1 > up && box.y0 < down) paintInk(ctx, ink)
     }
@@ -212,17 +258,39 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
     const active = drawing.current
     // The predicted tip is shown only; it is never saved or sent.
     if (active?.ink) paintInk(ctx, { ...active.ink, points: [...active.ink.points, ...active.ahead] }, true)
+    if (moving.current) paintInk(ctx, moving.current.now)
+    const typed = editNow.current
+    if (typed && box.current && (typed.list || typed.mark))
+      paintInk(ctx, { id: 0, tool: 'text', pen: false, ...typed, text: box.current.value, typing: true, points: [[typed.x, typed.y, 0]] })
     const { scale } = view.current
-    for (const { name, ink: theirs, cursor } of others.current.values()) {
+    let gliding = false
+    for (const them of others.current.values()) {
+      const { name, ink: theirs, cursor } = them
       if (theirs) paintInk(ctx, theirs, true)
       if (!cursor) continue
-      ctx.fillStyle = '#111'
+      // Cursors glide to where they were last seen instead of jumping.
+      const [x, y] = them.at ?? cursor
+      const at: [number, number] = [x + (cursor[0] - x) * 0.35, y + (cursor[1] - y) * 0.35]
+      them.at = at
+      gliding ||= Math.hypot(cursor[0] - at[0], cursor[1] - at[1]) * scale > 0.5
+      ctx.fillStyle = '#5646e5'
       ctx.beginPath()
-      ctx.arc(cursor[0], cursor[1], 4 / scale, 0, Math.PI * 2)
+      ctx.arc(at[0], at[1], 4 / scale, 0, Math.PI * 2)
       ctx.fill()
-      ctx.font = `${12 / scale}px system-ui, sans-serif`
-      ctx.fillText(name, cursor[0] + 8 / scale, cursor[1] - 6 / scale)
+      ctx.font = `600 ${12 / scale}px system-ui, sans-serif`
+      ctx.fillText(name, at[0] + 8 / scale, at[1] - 6 / scale)
     }
+    if (gliding) redrawLive()
+  }
+  /** Adds one finished line on top, without repainting everything under it. */
+  const stamp = (ink: Ink) => {
+    const canvas = paper.current
+    if (!canvas || frame.current) return redraw()
+    const ctx = canvas.getContext('2d')!
+    const dpr = window.devicePixelRatio || 1
+    const { x, y, scale } = view.current
+    ctx.setTransform(dpr * scale, 0, 0, dpr * scale, dpr * x, dpr * y)
+    paintInk(ctx, ink)
   }
 
   const redrawLive = () => {
@@ -255,8 +323,34 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
   const save = () => {
     if (!loaded.current) return // never write over a notebook that has not been read yet
     setHistory({ undo: done.current.length > 0, redo: undone.current.length > 0 })
-    if (room) return // the server holds shared notebooks
+    if (room) return keepCopy() // the server holds shared notebooks
     saveNotebook({ inks: inks.current, view: view.current, paper: style.current }).catch(() => toast('Could not save. Storage may be full.'))
+  }
+
+  /** The host's own notebook follows the shared one. Nothing that was never shared is touched. */
+  const saveCopy = () => {
+    clearTimeout(keepTimer.current)
+    keepTimer.current = 0
+    const mine = keep.current
+    if (!mine || !hosting.current) return
+    const shared = inks.current.map(({ order: _o, userId: _u, ...ink }) => ink)
+    saveNotebook({ inks: [...mine.own.filter((ink) => !mine.seen.has(ink.id)), ...shared], view: view.current, paper: style.current }).catch(() => toast('Could not save. Storage may be full.'))
+  }
+  const keepCopy = () => {
+    for (const ink of inks.current) keep.current?.seen.add(ink.id)
+    keepTimer.current ||= window.setTimeout(saveCopy, 600)
+  }
+  /** A guest (or anyone) can take the shared writing home without losing their own. */
+  const takeCopy = async () => {
+    try {
+      const saved = await loadNotebook()
+      const have = new Set(saved?.inks.map((ink) => ink.id))
+      const added = inks.current.filter((ink) => !have.has(ink.id)).map(({ order: _o, userId: _u, ...ink }) => ink)
+      await saveNotebook({ inks: [...(saved?.inks ?? []), ...added], view: saved?.view ?? view.current, paper: saved?.paper ?? style.current })
+      toast(added.length ? 'Copied into your notebook' : 'Your notebook already has all of this')
+    } catch {
+      toast('Could not save. Storage may be full.')
+    }
   }
 
   const apply = ({ added, removed }: Change) => {
@@ -306,7 +400,6 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
   const chooseFont = (id: string) => {
     setFont(id)
     setFontList(false)
-    if (edit) setEdit({ ...edit, font: id }) // restyle what is being typed
     try {
       localStorage.setItem('colorpals.font', id)
     } catch {
@@ -332,6 +425,8 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
       render()
     }
     const observer = new ResizeObserver(resize)
+    // Read once, before the room's own copy starts changing it.
+    if (room) loadNotebook().then((saved) => (keep.current = { own: saved?.inks ?? [], seen: new Set(inks.current.map((ink) => ink.id)) })).catch(() => {})
     observer.observe(paper.current!)
     if (room) {
       let joinedBefore = false
@@ -344,6 +439,7 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
           setPaperStyle(style.current)
           loaded.current = true
           setReady(true)
+          keepCopy()
           if (!joinedBefore && style.current === 'journal') openJournal()
           else if (!joinedBefore && visible().length) findWriting()
           joinedBefore = true
@@ -356,10 +452,13 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
           if (mine) Object.assign(mine, { order: ink.order, userId: ink.userId })
           else inks.current.push({ ...ink, paper: ink.paper ?? style.current })
           sort()
+          keepCopy()
           redraw()
         },
         remove: (id) => {
+          keep.current?.seen.add(id)
           inks.current = inks.current.filter((ink) => ink.id !== id)
+          keepCopy()
           redraw()
         },
         paper: showPaper,
@@ -367,7 +466,8 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
           const them = others.current.get(userId) ?? { name, ink: null }
           others.current.set(userId, them)
           if (cursor) them.cursor = cursor
-          if (cancel) them.ink = null
+          if (stroke?.tool === 'text' && points?.length) them.ink = { ...stroke, points } // typing, as it happens
+          else if (cancel) them.ink = null
           else if (stroke && points?.length) {
             if (from === 0) them.ink = { ...stroke, points: [...points] }
             else if (them.ink?.id === stroke.id && them.ink.points.length === from) them.ink.points.push(...points)
@@ -413,6 +513,7 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
     )
     return () => {
       stale = true
+      if (keepTimer.current) saveCopy()
       room?.detach()
       observer.disconnect()
       events.abort()
@@ -425,7 +526,7 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLTextAreaElement) return // the box has its own undo
+      if (e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLInputElement) return // the box has its own undo
       if (style.current === 'journal' && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !document.querySelector('[aria-modal]')) return turn(e.key === 'ArrowRight' ? 1 : -1)
       const key = e.key.toLowerCase()
       if (!(e.ctrlKey || e.metaKey) || (key !== 'z' && key !== 'y') || document.querySelector('[aria-modal]')) return
@@ -481,22 +582,33 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
     redraw() // others hear of it when the eraser lifts
   }
 
-  const openText = (at: { clientX: number; clientY: number }) => {
+  const textAt = (at: { clientX: number; clientY: number }) => {
     const [px, py] = point({ ...at, pressure: 0 })
-    const textAt = (y: number) => [...inks.current].reverse().find((ink) => ink.tool === 'text' && mine(ink) && touches(ink, px, y, 4))
-    const journal = style.current === 'journal'
+    const find = (y: number) => [...inks.current].reverse().find((ink) => ink.tool === 'text' && mine(ink) && touches(ink, px, y, 4))
     // Above the first line a tap moves down onto it, so look for writing there too.
-    const old = textAt(py) ?? (journal && pageAt(px, py) !== null ? textAt(seatOnPage(px, py, size.text).y - size.text * 0.3) : undefined)
+    return find(py) ?? (style.current === 'journal' && pageAt(px, py) !== null ? find(seatOnPage(px, py, size.text).y - size.text * 0.3) : undefined)
+  }
+  const openText = (at: { clientX: number; clientY: number }, old = textAt(at)) => {
+    const [px, py] = point({ ...at, pressure: 0 })
+    const journal = style.current === 'journal'
     if (!old && journal && pageAt(px, py) !== leaf.current) return
+    // Tapping a check box ticks it.
+    const tick = old ? boxAt(old, px, py) : null
+    if (old && tick !== null) {
+      const checked = old.checked?.includes(tick) ? old.checked.filter((n) => n !== tick) : [...(old.checked ?? []), tick]
+      return replace(old, { ...old, id: newId(), checked })
+    }
     editing.current = old
+    let next: Editing
+    if (old) next = { ...formatOf(old), x: old.points[0][0], y: old.points[0][1], line: old.line!, size: old.size, color: old.color, font: old.font ?? 'plain', wrap: old.wrap, old }
+    else {
+      const seat = journal ? seatOnPage(px, py, size.text) : seatText(style.current, px, py, size.text)
+      // Long lines wrap at the edge of the screen instead of running off it.
+      const room = ((paper.current?.clientWidth ?? 600) - 16 - (seat.x * view.current.scale + view.current.x)) / view.current.scale
+      next = { ...formatOf({ ...format, checked: undefined }), size: size.text, wrap: Math.round(Math.min(1200, Math.max(size.text * 8, room))), ...seat, color: color.text, font }
+    }
     // Show and focus the box right away: iPad only opens the keyboard during a tap.
-    flushSync(() =>
-      setEdit(
-        old
-          ? { x: old.points[0][0], y: old.points[0][1], line: old.line!, size: old.size, color: old.color, font: old.font ?? 'plain', wrap: old.wrap, old }
-          : { size: size.text, ...(journal ? seatOnPage(px, py, size.text) : seatText(style.current, px, py, size.text)), color: color.text, font },
-      ),
-    )
+    flushSync(() => setEdit(next))
     box.current?.focus()
     fit()
     redraw()
@@ -504,26 +616,84 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
   // The box grows with what is typed.
   const fit = () => {
     const el = box.current
-    if (!el) return
-    const font = parseFloat(el.style.fontSize)
-    const wrap = Number(el.dataset.wrap) || 0
-    if (!wrap) el.style.width = `${textWidth(el.value || 'Type here', font, el.dataset.font) + font}px`
-    el.rows = textRows(el.value, Number(el.dataset.size), wrap, el.dataset.font).length
+    const now = editNow.current
+    if (!el || !now) return
+    const scaled = parseFloat(el.style.fontSize)
+    const indent = indentOf(now)
+    if (!now.wrap) el.style.width = `${textWidth(el.value || 'Type here', scaled, now) + scaled}px`
+    el.rows = textRows(el.value, now.size, now.wrap && now.wrap - indent, now).length
+    redrawLive()
   }
-  useEffect(() => fit(), [edit?.font]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => fit(), [edit]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const newId = () => Date.now() + Math.random()
+  /** Swap one piece of writing for another, as a single step to undo. */
+  const replace = (old: Ink, next: Ink) => {
+    delete next.order
+    delete next.userId
+    if (room) next.userId = me.current
+    const change = { added: [next], removed: [old] }
+    apply(change)
+    record(change)
+    redraw()
+  }
+
+  // Friends see the words appear while they are typed.
+  const typingSent = useRef(0)
+  const shareTyping = () => {
+    const now = editNow.current
+    if (!room || locked || !now || !box.current || performance.now() - typingSent.current < 150) return
+    typingSent.current = performance.now()
+    const { x, y, old, ...rest } = now
+    room.liveInk({ stroke: { ...rest, id: old?.id ?? 0, paper: style.current, tool: 'text', pen: false, text: box.current.value.slice(0, 2000) }, from: 0, points: [[x, y, 0]] })
+  }
+
   const finishText = () => {
     if (!edit || !box.current) return
     const text = box.current.value.trimEnd().slice(0, 2000)
     const { old, x, y, line, size, color, wrap, font } = edit
     editing.current = undefined
+    editNow.current = undefined
     setEdit(undefined)
-    if ((text !== (old?.text ?? '') || (old && font !== (old.font ?? 'plain'))) && !locked) {
-      const added: Ink[] = text.trim() ? [{ id: Date.now() + Math.random(), paper: style.current, tool: 'text', text, line, size, wrap, font, color, pen: false, points: [[x, y, 0]] }] : []
-      const change = { added, removed: old ? [old] : [] }
+    room?.liveInk({ cancel: true })
+    const look = (ink: Partial<Ink>) => JSON.stringify([ink.text ?? '', ink.size, ink.color, ink.font ?? 'plain', formatOf(ink)])
+    const next: Ink = { id: newId(), paper: style.current, tool: 'text', text, line, size, wrap, font, color, pen: false, points: [[x, y, 0]], ...formatOf(edit) }
+    if (!locked && (old ? look(old) !== look(next) : !!text.trim())) {
+      const change = { added: text.trim() ? [next] : [], removed: old ? [old] : [] }
       apply(change)
       record(change)
     }
     redraw()
+  }
+
+  /** Changes the look of the text being typed, and of what is typed next. */
+  const restyle = (change: Partial<Editing>) => {
+    const { size: nextSize, color: nextColor, font: nextFont, line: _line, ...look } = change
+    if (nextSize) setSize((all) => ({ ...all, text: nextSize }))
+    if (nextColor) setColor((all) => ({ ...all, text: nextColor }))
+    if (nextFont) chooseFont(nextFont)
+    setFormat((now) => ({ ...now, ...look }))
+    if (edit) setEdit({ ...edit, ...change, ...(nextSize && { line: lineFor(style.current, nextSize) }) })
+  }
+  const deleteText = () => {
+    if (!box.current) return
+    box.current.value = ''
+    box.current.blur()
+  }
+  const copyText = async () => {
+    setMenu(false)
+    const words = visible()
+      .filter((ink) => ink.tool === 'text' && onLeaf(ink))
+      .sort((a, b) => a.points[0][1] - b.points[0][1] || a.points[0][0] - b.points[0][0])
+      .map((ink) => ink.text)
+      .join('\n')
+    if (!words) return toast('No typed text here yet')
+    try {
+      await navigator.clipboard.writeText(words)
+      toast('Text copied')
+    } catch {
+      toast('This browser would not let the app copy.')
+    }
   }
 
   const down = (e: PointerEvent) => {
@@ -543,7 +713,7 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
     if (tool === 'text') {
       if (e.pointerType !== 'touch') fingers.current.clear()
       fingers.current.set(e.pointerId, local(e))
-      tap.current = fingers.current.size === 1 ? { id: e.pointerId, x: e.clientX, y: e.clientY, dragged: false } : null
+      tap.current = fingers.current.size === 1 ? { id: e.pointerId, x: e.clientX, y: e.clientY, dragged: false, text: locked ? undefined : textAt(e) } : null
       return
     }
     if (e.pointerType === 'touch') {
@@ -574,11 +744,14 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
       erased: [],
       ahead: [],
       page,
+      from: [p[0], p[1]],
       ink: tool === 'eraser' ? null : {
         id: Date.now() + Math.random(),
         paper: style.current,
-        ...(tool === 'doodle' ? { tool, kind, ...(kind === 'pattern' && { shape }) } : tool === 'sticker' ? { tool: 'doodle' as const, kind: tool, shape } : { tool }),
-        color: color[tool], size: size[tool], pen: e.pointerType === 'pen', smooth: SMOOTH[smooth].passes, thinning: NIBS[nib].thinning, points: [p],
+        ...(tool === 'shape' ? { tool: 'pen' as const } : tool === 'doodle' ? { tool, kind, ...(kind === 'pattern' && { shape }) } : tool === 'sticker' ? { tool: 'doodle' as const, kind: tool, shape } : { tool }),
+        color: color[tool], size: size[tool], points: [p],
+        // Shapes keep one even width and sharp corners.
+        ...(tool === 'shape' ? { pen: true, smooth: 0, thinning: 0 } : { pen: e.pointerType === 'pen', smooth: SMOOTH[smooth].passes, thinning: NIBS[nib].thinning }),
       },
     }
     sent.current = { at: 0, points: 0 }
@@ -615,7 +788,14 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
       } else if (tool === 'text') {
         const t = tap.current
         if (t && Math.hypot(e.clientX - t.x, e.clientY - t.y) > 8) t.dragged = true
-        if (!t || t.dragged) move(after.x - before.x, after.y - before.y)
+        if (t?.dragged && t.text) {
+          // Drag typed text to put it somewhere else.
+          moving.current ??= { old: t.text, now: t.text }
+          const [[x, y, pressure]] = moving.current.now.points
+          const k = view.current.scale
+          moving.current.now = { ...moving.current.now, points: [[x + (after.x - before.x) / k, y + (after.y - before.y) / k, pressure]] }
+          redraw()
+        } else if (!t || t.dragged) move(after.x - before.x, after.y - before.y)
       } else if (!fingerDraws || dragging.current === e.pointerId) move(after.x - before.x, after.y - before.y)
       return
     }
@@ -633,7 +813,17 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
         p = [Math.min(PAGE.w, Math.max(0, p[0])), Math.min(top + PAGE.h, Math.max(top, p[1])), p[2]]
       }
       if (!active.ink) erase(p[0], p[1])
-      else if (active.ink.kind === 'sticker') {
+      else if (tool === 'shape') {
+        let [x, y] = p
+        const [ax, ay] = active.from!
+        // A line that is nearly level or upright is made exactly so.
+        if (fig === 'line' || fig === 'arrow') {
+          if (Math.abs(y - ay) < Math.abs(x - ax) * 0.07) y = ay
+          else if (Math.abs(x - ax) < Math.abs(y - ay) * 0.07) x = ax
+        }
+        active.ink.points = figure(fig, active.from!, [x, y])
+        sent.current.points = 0
+      } else if (active.ink.kind === 'sticker') {
         active.ink.points = [p] // the sticker follows until lifted
         sent.current.points = 0
       } else {
@@ -644,7 +834,7 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
     }
     if (active.ink) {
       // Where the browser thinks the Pencil is heading, to hide some of the lag.
-      active.ahead = e.pointerType === 'pen' && active.ink.kind !== 'sticker' ? (native.getPredictedEvents?.() ?? []).slice(0, 2).map(point) : []
+      active.ahead = e.pointerType === 'pen' && active.ink.kind !== 'sticker' && tool !== 'shape' ? (native.getPredictedEvents?.() ?? []).slice(0, 2).map(point) : []
       redrawLive()
     }
   }
@@ -661,17 +851,27 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
     const t = tap.current
     if (t?.id === e.pointerId) {
       tap.current = null
-      if (!t.dragged && e.type === 'pointerup' && !locked) openText(e)
+      const moved = moving.current
+      moving.current = null
+      if (moved && !locked) replace(moved.old, { ...moved.now, id: newId() })
+      else if (!t.dragged && e.type === 'pointerup' && !locked) openText(e, t.text)
       return
     }
     const active = drawing.current
     if (active?.id !== e.pointerId) return
     drawing.current = null
-    if (active.ink) {
-      apply({ added: [active.ink], removed: [] })
-      record({ added: [active.ink], removed: [] })
-    } else if (active.erased.length) record({ added: [], removed: active.erased })
-    render() // paint first, then clear the preview, so the line never blinks
+    const ink = active.ink
+    // A shape that was only tapped is nothing.
+    const tiny = ink && tool === 'shape' && ink.points.every((p) => Math.hypot(p[0] - active.from![0], p[1] - active.from![1]) < 4)
+    if (ink && !tiny) {
+      apply({ added: [ink], removed: [] })
+      record({ added: [ink], removed: [] })
+      stamp(ink) // paint first, then clear the preview, so the line never blinks
+    } else {
+      if (tiny) room?.liveInk({ cancel: true })
+      if (active.erased.length) record({ added: [], removed: active.erased })
+      render()
+    }
     renderLive()
   }
 
@@ -802,45 +1002,149 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
     redraw()
   }
 
-  const button = 'flex h-11 min-w-11 shrink-0 flex-col items-center justify-center gap-0.5 rounded-xl bg-neutral-100 px-1 text-[0.625rem] font-semibold leading-none hover:bg-neutral-200 disabled:opacity-35'
+  const icon = 'flex h-10 w-10 shrink-0 items-center justify-center rounded-full hover:bg-neutral-100 active:scale-95 transition disabled:opacity-30'
+  const chip = 'flex h-9 min-w-9 shrink-0 items-center justify-center gap-1 rounded-full bg-neutral-100 px-3 text-sm font-semibold hover:bg-neutral-200 active:scale-95 transition'
   const chosen = '!bg-accent text-white'
+  const divider = <span aria-hidden="true" className="mx-1 h-6 w-px shrink-0 bg-black/10" />
+  // Keeps the keyboard and the text box open while a button is used.
+  const stay = (e: { preventDefault: () => void }) => e.preventDefault()
   // iPad Safari zooms the whole page for text under 16px, so draw big and scale down.
   const shownSize = edit ? edit.size * view.current.scale : 16
   const fontSize = Math.max(16, shownSize)
   const shrink = shownSize / fontSize
   const palette = tool === 'eraser' ? [] : COLORS[tool]
+  const look: Format = edit ?? format
+  const textSize = edit?.size ?? size.text
+  const textFont = edit?.font ?? font
+  const textColor = edit?.color ?? color.text
+  const pick = (c: string) => (tool === 'text' ? restyle({ color: c }) : setColor({ ...color, [tool]: c }))
+  const now = tool === 'text' ? textColor : tool === 'eraser' ? '' : color[tool]
+  const menuItem = 'flex h-11 w-full items-center gap-3 rounded-xl px-3 text-left text-sm font-medium hover:bg-neutral-100'
+
+  const colours = tool !== 'eraser' && (
+    <>
+      {palette.map((c) => (
+        <button key={c} aria-label={c} aria-pressed={now === c} onPointerDown={stay} onClick={() => pick(c)} className={`h-8 w-8 shrink-0 rounded-full border border-black/10 transition active:scale-90 ${now === c ? 'ring-2 ring-accent ring-offset-2' : ''}`} style={{ background: c }} />
+      ))}
+      <label title="Any colour" className={`relative h-8 w-8 shrink-0 cursor-pointer rounded-full border border-black/10 ${now && !palette.includes(now) ? 'ring-2 ring-accent ring-offset-2' : ''}`} style={{ background: 'conic-gradient(#e5484d, #ffea00, #30a46c, #00e5ff, #2f6fed, #ff6fb5, #e5484d)' }}>
+        <input type="color" aria-label="Any colour" value={now || '#000000'} onChange={(e) => pick(e.target.value)} className="absolute inset-0 h-full w-full cursor-pointer opacity-0" />
+      </label>
+    </>
+  )
 
   return (
     <main className="fixed inset-0 flex flex-col" style={{ background: paperStyle === 'journal' ? DESK : PAPER }}>
-      <header className="flex flex-wrap items-center gap-1 border-b border-black/5 bg-white px-2 pb-1.5 pt-[max(0.375rem,env(safe-area-inset-top))]">
-        <button className={button} title="Back to pages" onClick={onBack}><Icon name="back" />Pages</button>
-        <button className={button} title="Undo (Ctrl + Z)" disabled={!history.undo} onClick={undo}><Icon name="undo" />Undo</button>
-        <button className={button} title="Redo (Ctrl + Y)" disabled={!history.redo} onClick={redo}><Icon name="redo" />Redo</button>
-        <button className={button} title="Show all my writing" onClick={findWriting}><Icon name="lines" />Find</button>
-        <button className={button} title={paperStyle === 'journal' ? 'Save the journal as a PDF' : 'Save as picture'} onClick={exportPicture}><Icon name="save" />{paperStyle === 'journal' ? 'PDF' : 'Save'}</button>
-        <button className={button} title="Clear this paper" onClick={clearAll}><Icon name="clear" />Clear</button>
-        {(room || onShare) && (
-          <button className={button} title={room ? 'Room' : 'Write together'} onClick={room ? () => setPanel((open) => !open) : onShare}>
-            <Icon name="share" />{room ? `Room ${status?.people.length ?? 0}` : 'Together'}
-          </button>
-        )}
-        <label className="ml-auto flex items-center gap-1 text-[0.625rem] font-medium">
-          Paper
-          <select value={paperStyle} disabled={locked} onChange={(e) => choosePaper(e.target.value as PaperStyle)} className="h-11 rounded-2xl bg-neutral-100 px-2 text-sm">
+      <header className="relative z-20 flex items-center gap-1 border-b border-black/5 bg-white px-2 pb-1.5 pt-[max(0.375rem,env(safe-area-inset-top))]">
+        <button className={icon} title="Back to pages" aria-label="Back to pages" onClick={onBack}><Icon name="back" /></button>
+        <label className="min-w-0">
+          <span className="sr-only">Paper</span>
+          <select value={paperStyle} disabled={locked} onChange={(e) => choosePaper(e.target.value as PaperStyle)} className="h-10 max-w-28 rounded-full bg-neutral-100 px-3 text-sm font-semibold">
             {Object.entries(PAPERS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
         </label>
-        <button className={`${button} ${fingerDraws ? chosen : ''}`} aria-pressed={fingerDraws} onClick={() => chooseFinger(!fingerDraws)}>
-          Finger
-          <span>{fingerDraws ? 'writes' : 'moves'}</span>
-        </button>
+        <span className="flex-1" />
+        <button className={icon} title="Undo (Ctrl + Z)" aria-label="Undo" disabled={!history.undo} onClick={undo}><Icon name="undo" /></button>
+        <button className={icon} title="Redo (Ctrl + Y)" aria-label="Redo" disabled={!history.redo} onClick={redo}><Icon name="redo" /></button>
+        {(room || onShare) && (
+          <button className="flex h-10 shrink-0 items-center gap-1.5 rounded-full bg-accent px-3 text-sm font-semibold text-white active:scale-95" title={room ? 'Room' : 'Write together'} aria-label={room ? 'Room' : 'Write together'} onClick={room ? () => setPanel((open) => !open) : onShare}>
+            <Icon name="people" />{room ? (status?.people.length ?? 0) : <span className="hidden sm:inline">Together</span>}
+          </button>
+        )}
+        <button className={icon} title="More" aria-label="More" aria-expanded={menu} onClick={() => setMenu(!menu)}><Icon name="more" /></button>
+        {menu && (
+          <>
+            <button aria-label="Close menu" className="fixed inset-0 cursor-default" onClick={() => setMenu(false)} />
+            <div role="group" aria-label="Notebook menu" className="sheet absolute right-2 top-full mt-1 w-60 rounded-2xl border border-black/10 bg-white p-1.5 shadow-xl">
+              <button className={menuItem} onClick={() => { setMenu(false); findWriting() }}><Icon name="search" />Find my writing</button>
+              <button className={menuItem} onClick={() => { setMenu(false); exportPicture() }}><Icon name="save" />{paperStyle === 'journal' ? 'Save as PDF' : 'Save as picture'}</button>
+              <button className={menuItem} onClick={copyText}><Icon name="type" />Copy typed text</button>
+              {room && <button className={menuItem} onClick={() => { setMenu(false); takeCopy() }}><Icon name="book" />Copy to my notebook</button>}
+              <button className={menuItem} aria-pressed={fingerDraws} onClick={() => chooseFinger(!fingerDraws)}>
+                <Icon name="pen" />Draw with finger<span className={`ml-auto ${fingerDraws ? 'text-accent' : 'text-neutral-400'}`}>{fingerDraws ? 'On' : 'Off'}</span>
+              </button>
+              <button className={`${menuItem} text-red-600`} onClick={() => { setMenu(false); clearAll() }}><Icon name="clear" />Clear this paper</button>
+            </div>
+          </>
+        )}
       </header>
+
+      {/* Options for the tool in hand. Above the paper, so the keyboard never covers them. */}
+      <div role="toolbar" aria-label="Tool options" className="relative z-10 flex items-center gap-1.5 overflow-x-auto border-b border-black/5 bg-white px-3 py-2 [scrollbar-width:none]">
+        {tool === 'text' ? (
+          <>
+            {HEADINGS.map((h) => (
+              <button key={h.name} className={`${chip} ${textSize === h.size && !!look.bold === h.bold ? chosen : ''}`} onPointerDown={stay} onClick={() => restyle({ size: h.size, bold: h.bold || undefined })}>{h.name}</button>
+            ))}
+            {divider}
+            <button className={chip} aria-label="Smaller text" onPointerDown={stay} onClick={() => restyle({ size: Math.max(14, textSize - 2) })}>A−</button>
+            <output aria-label="Text size" className="w-6 shrink-0 text-center text-sm tabular-nums">{textSize}</output>
+            <button className={chip} aria-label="Bigger text" onPointerDown={stay} onClick={() => restyle({ size: Math.min(60, textSize + 2) })}>A+</button>
+            {divider}
+            {STYLES.map((st) => (
+              <button key={st.id} aria-label={st.name} title={st.name} aria-pressed={!!look[st.id]} className={`${chip} ${st.look} ${look[st.id] ? chosen : ''}`} onPointerDown={stay} onClick={() => restyle({ [st.id]: look[st.id] ? undefined : true })}>{st.label}</button>
+            ))}
+            {divider}
+            {LISTS.map((l) => (
+              <button key={l.id} aria-label={l.name} title={l.name} aria-pressed={look.list === l.id} className={`${chip} ${look.list === l.id ? chosen : ''}`} onPointerDown={stay} onClick={() => restyle({ list: look.list === l.id ? undefined : l.id, checked: undefined })}>{l.label}</button>
+            ))}
+            {divider}
+            {ALIGNS.map((a) => (
+              <button key={a.name} aria-label={a.name} title={a.name} aria-pressed={look.align === a.id} className={`${chip} ${look.align === a.id ? chosen : ''}`} onPointerDown={stay} onClick={() => restyle({ align: a.id })}>
+                <svg viewBox="0 0 24 24" aria-hidden="true" className="h-4 w-4" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d={a.d} /></svg>
+              </button>
+            ))}
+            {divider}
+            <button className={chip} aria-expanded={fontList} onPointerDown={stay} onClick={() => setFontList(!fontList)}>
+              <span style={{ fontFamily: familyOf(textFont) }}>{FONTS.find((f) => f.id === textFont)?.name}</span> ▾
+            </button>
+            {divider}
+            {colours}
+            {divider}
+            <span className="shrink-0 text-xs text-neutral-500">Behind</span>
+            {MARKS.map((c) => (
+              <button key={c} aria-label={`Highlight ${c}`} aria-pressed={look.mark === c} onPointerDown={stay} onClick={() => restyle({ mark: look.mark === c ? undefined : c })} className={`h-8 w-8 shrink-0 rounded-lg border border-black/10 ${look.mark === c ? 'ring-2 ring-accent ring-offset-2' : ''}`} style={{ background: c }} />
+            ))}
+            {edit && (
+              <div className="sticky -right-3 ml-auto flex shrink-0 gap-1.5 border-l border-black/10 bg-white py-0.5 pl-2 pr-3">
+                <button className={chip} aria-label="Delete text" title="Delete this text" onPointerDown={stay} onClick={deleteText}><Icon name="clear" className="h-4 w-4" /></button>
+                <button className={`${chip} ${chosen}`} onPointerDown={stay} onClick={() => box.current?.blur()}>Done</button>
+              </div>
+            )}
+          </>
+        ) : (
+          <>
+            {tool === 'shape' && FIGURES.map((name) => (
+              <button key={name} aria-pressed={fig === name} className={`${chip} capitalize ${fig === name ? chosen : ''}`} onClick={() => setFig(name)}>{name}</button>
+            ))}
+            {tool === 'doodle' && DOODLES.map((name) => (
+              <button key={name} aria-pressed={kind === name} className={`${chip} capitalize ${kind === name ? chosen : ''}`} onClick={() => setKind(name)}>{name}</button>
+            ))}
+            {(tool === 'sticker' || (tool === 'doodle' && kind === 'pattern')) && SHAPE_NAMES.map((name) => (
+              <button key={name} aria-label={name} aria-pressed={shape === name} className={`${chip} !px-0 ${shape === name ? chosen : ''}`} onClick={() => setShape(name)}>
+                <svg viewBox="-1.3 -1.3 2.6 2.6" aria-hidden="true" className="h-5 w-5" fill="currentColor"><path d={SHAPE_ICONS[name]} /></svg>
+              </button>
+            ))}
+            {(tool === 'shape' || tool === 'doodle' || tool === 'sticker') && divider}
+            <span aria-hidden="true" className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden">
+              <span className="shrink-0 rounded-full border border-black/20" style={{ width: Math.min(34, size[tool]), height: Math.min(34, size[tool]), background: tool === 'eraser' ? '#fff' : color[tool] }} />
+            </span>
+            <input type="range" aria-label="Size" min={RANGE[tool][0]} max={RANGE[tool][1]} step={RANGE[tool][2]} value={size[tool]} onChange={(e) => setSize({ ...size, [tool]: Number(e.target.value) })} className="w-28 shrink-0 accent-accent" />
+            {tool === 'pen' && <button className={chip} title="Pen style" onClick={nextNib}>{NIBS[nib].label}</button>}
+            {tool !== 'eraser' && tool !== 'sticker' && tool !== 'shape' && (
+              <button className={chip} title="How much to smooth your writing" onClick={nextSmooth}>Smooth: {SMOOTH[smooth].label}</button>
+            )}
+            {tool !== 'eraser' && divider}
+            {colours}
+          </>
+        )}
+      </div>
+
       <div className="relative min-h-0 flex-1 overflow-hidden">
         <canvas ref={paper} className="absolute inset-0 h-full w-full" />
         <canvas
           ref={top}
           aria-label="Paper"
-          className="absolute inset-0 h-full w-full touch-none cursor-crosshair"
+          className={`absolute inset-0 h-full w-full touch-none ${tool === 'text' ? 'cursor-text' : 'cursor-crosshair'}`}
           onPointerDown={down}
           onPointerMove={moved}
           onPointerUp={up}
@@ -854,27 +1158,45 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
             placeholder="Type here"
             defaultValue={edit.old?.text ?? ''}
             wrap={edit.wrap ? 'soft' : 'off'}
-            data-wrap={edit.wrap}
-            data-size={edit.size}
-            data-font={edit.font}
             rows={1}
+            maxLength={2000}
             spellCheck
-            onInput={fit}
+            onInput={() => { fit(); shareTyping() }}
             onBlur={finishText}
-            onKeyDown={(e) => e.key === 'Escape' && box.current?.blur()}
-            className={`${edit.wrap ? 'whitespace-pre-wrap break-words' : 'whitespace-pre'} absolute resize-none select-text overflow-hidden bg-transparent p-0 outline-1 outline-dashed outline-neutral-400`}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') return box.current?.blur()
+              const style = (e.ctrlKey || e.metaKey) && { b: 'bold', i: 'italic', u: 'underline' }[e.key.toLowerCase()]
+              if (!style) return
+              e.preventDefault()
+              restyle({ [style]: edit[style as 'bold'] ? undefined : true })
+            }}
+            className={`${edit.wrap ? 'whitespace-pre-wrap break-words' : 'whitespace-pre'} absolute box-content resize-none select-text overflow-hidden rounded-sm bg-transparent p-0 outline-2 outline-offset-4 outline-accent/40`}
             style={{
-              width: edit.wrap && (edit.wrap * view.current.scale) / shrink,
+              width: edit.wrap && ((edit.wrap - indentOf(edit)) * view.current.scale) / shrink,
+              paddingLeft: (indentOf(edit) * view.current.scale) / shrink,
               left: view.current.x + edit.x * view.current.scale,
               top: view.current.y + edit.y * view.current.scale - ((edit.line - edit.size) / 2 + edit.size * 0.83) * view.current.scale,
               fontFamily: familyOf(edit.font),
               fontSize,
+              fontWeight: edit.bold ? 700 : 400,
+              fontStyle: edit.italic ? 'italic' : 'normal',
+              textDecorationLine: [edit.underline && 'underline', edit.strike && 'line-through'].filter(Boolean).join(' ') || 'none',
+              textAlign: edit.align ?? 'left',
               lineHeight: `${(edit.line * view.current.scale) / shrink}px`,
               color: edit.color,
               transform: `scale(${shrink})`,
               transformOrigin: '0 0',
             }}
           />
+        )}
+        {fontList && tool === 'text' && (
+          <div role="group" aria-label="Fonts" className="sheet absolute inset-x-2 top-2 z-10 mx-auto grid max-h-[60%] max-w-md grid-cols-2 gap-1 overflow-y-auto rounded-2xl border border-black/10 bg-white p-2 shadow-xl sm:grid-cols-3">
+            {FONTS.map((f) => (
+              <button key={f.id} className={`h-12 rounded-xl bg-neutral-100 text-xl ${textFont === f.id ? chosen : ''}`} style={{ fontFamily: familyOf(f.id) }} aria-pressed={textFont === f.id} onPointerDown={stay} onClick={() => restyle({ font: f.id })}>
+                {f.name}
+              </button>
+            ))}
+          </div>
         )}
         {paperStyle === 'journal' && (
           <div className="absolute inset-x-0 bottom-2 mx-auto flex w-fit items-center gap-1 rounded-full bg-white p-1 shadow-lg">
@@ -883,27 +1205,9 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
             <button aria-label="Next page" className="h-10 w-10 rounded-full text-xl disabled:opacity-30" disabled={openLeaf >= pageCount() - 1} onClick={() => turn(1)}>›</button>
           </div>
         )}
-        {(tool === 'doodle' || tool === 'sticker') && (
-          <div role="group" aria-label="Doodle choices" className="absolute inset-x-0 bottom-2 mx-auto flex w-fit max-w-[95%] flex-wrap items-center justify-center gap-1 rounded-3xl bg-white p-1.5 shadow-lg">
-            {tool === 'doodle' &&
-              DOODLES.map((name) => (
-                <button key={name} aria-pressed={kind === name} className={`h-10 rounded-full px-3 text-sm capitalize ${kind === name ? chosen : 'bg-neutral-100'}`} onClick={() => setKind(name)}>
-                  {name}
-                </button>
-              ))}
-            {(tool === 'sticker' || kind === 'pattern') &&
-              SHAPE_NAMES.map((name) => (
-                <button key={name} aria-label={name} aria-pressed={shape === name} className={`h-10 w-10 rounded-full ${shape === name ? chosen : 'bg-neutral-100'}`} onClick={() => setShape(name)}>
-                  <svg viewBox="-1.3 -1.3 2.6 2.6" aria-hidden="true" className="mx-auto h-6 w-6" fill="currentColor">
-                    <path d={SHAPE_ICONS[name]} />
-                  </svg>
-                </button>
-              ))}
-          </div>
-        )}
-        {room && status && !status.gone && (status.error || locked) && (
-          <p role="status" className="absolute inset-x-0 top-2 mx-auto w-fit rounded-full bg-neutral-900 px-3 py-1 text-sm text-white">
-            {status.error || (status.online ? 'The host locked writing' : 'Connecting…')}
+        {room && status && !status.gone && (status.error || locked || !status.online) && (
+          <p role="status" className="absolute inset-x-0 top-16 z-10 mx-auto w-fit max-w-[92%] rounded-full bg-neutral-900 px-3 py-1 text-center text-sm text-white">
+            {status.error || (status.online ? 'The host locked writing' : 'Reconnecting… keep writing')}
             {!status.online && <button className="ml-3 font-semibold underline" onClick={room.reconnect}>Retry now</button>}
           </p>
         )}
@@ -916,67 +1220,16 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
           </div>
         )}
       </div>
-      <nav aria-label="Writing tools" className="flex flex-wrap items-center justify-center gap-2 border-t border-black/5 bg-white px-2 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))]">
-        <div className="flex flex-wrap justify-center gap-1">
-          {(['pen', 'highlighter', 'text', 'eraser', ...(paperStyle === 'blank' ? (['doodle', 'sticker'] as const) : [])] as const).map((name) => (
-            <button key={name} className={`${button} px-2 capitalize ${tool === name ? chosen : ''}`} aria-pressed={tool === name} onClick={() => { setTool(name); setFontList(false) }}>
-              {name}
+
+      <nav aria-label="Writing tools" className="flex justify-center border-t border-black/5 bg-white px-1 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))]">
+        <div className="flex w-full max-w-xl justify-between">
+          {TOOLS.map((t) => (
+            <button key={t.id} aria-pressed={tool === t.id} onPointerDown={stay} onClick={() => { box.current?.blur(); setTool(t.id); setFontList(false) }} className={`flex min-w-0 flex-1 flex-col items-center gap-1 rounded-2xl py-1.5 text-[0.625rem] font-semibold transition active:scale-95 ${tool === t.id ? 'bg-accent-soft text-accent' : 'text-neutral-500 hover:bg-neutral-100'}`}>
+              <Icon name={t.icon} />
+              {t.name}
             </button>
           ))}
         </div>
-        <label className="flex h-11 items-center gap-2 text-[0.6875rem] text-neutral-600">
-          Size
-          <input type="range" aria-label="Size" min={RANGE[tool][0]} max={RANGE[tool][1]} step={RANGE[tool][2]} value={size[tool]} onChange={(e) => setSize({ ...size, [tool]: Number(e.target.value) })} className="w-28 accent-neutral-900" />
-          <output className="w-7 text-sm tabular-nums">{size[tool]}</output>
-          <span aria-hidden="true" className="flex h-11 w-11 items-center justify-center overflow-hidden">
-            {tool === 'text' ? (
-              <span style={{ fontSize: Math.min(40, size.text), color: color.text, fontFamily: familyOf(font) }}>A</span>
-            ) : (
-  <span className="shrink-0 rounded-full border border-black/20" style={{ width: Math.min(44, size[tool]), height: Math.min(44, size[tool]), background: tool === 'eraser' ? '#fff' : color[tool] }} />
-            )}
-          </span>
-        </label>
-        {tool === 'text' && (
-          <div className="relative">
-            {/* preventDefault keeps the keyboard and the text box open */}
-            <button className={`${button} px-3`} aria-expanded={fontList} onPointerDown={(e) => e.preventDefault()} onClick={() => setFontList(!fontList)}>
-              Font
-              <span className="text-sm" style={{ fontFamily: familyOf(edit?.font ?? font) }}>{FONTS.find((f) => f.id === (edit?.font ?? font))?.name}</span>
-            </button>
-            {fontList && (
-              <div role="group" aria-label="Fonts" className="fixed inset-x-2 bottom-40 z-10 mx-auto grid max-h-[50vh] max-w-md grid-cols-2 gap-1 overflow-y-auto rounded-2xl border border-black/10 bg-white p-2 shadow-xl sm:grid-cols-3">
-                {FONTS.map((f) => (
-                  <button key={f.id} className={`h-12 rounded-xl bg-neutral-100 text-xl ${(edit?.font ?? font) === f.id ? chosen : ''}`} style={{ fontFamily: familyOf(f.id) }} aria-pressed={(edit?.font ?? font) === f.id} onPointerDown={(e) => e.preventDefault()} onClick={() => chooseFont(f.id)}>
-                    {f.name}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-        {tool !== 'eraser' && tool !== 'text' && (
-          <>
-          {tool === 'pen' && (
-            <button className={`${button} px-2`} title="Pen style" onClick={nextNib}>
-              Pen style
-              <span>{NIBS[nib].label}</span>
-            </button>
-          )}
-          {tool !== 'sticker' && (
-          <button className={`${button} px-2`} title="How much to smooth your writing" onClick={nextSmooth}>
-            Smooth
-            <span>{SMOOTH[smooth].label}</span>
-          </button>
-          )}
-          </>
-        )}
-        {tool !== 'eraser' && (
-          <div className="flex gap-2">
-            {palette.map((c) => (
-              <button key={c} aria-label={c} aria-pressed={color[tool] === c} className={`h-9 w-9 rounded-full border border-black/10 ${color[tool] === c ? 'ring-2 ring-neutral-900 ring-offset-2' : ''}`} style={{ background: c }} onClick={() => setColor({ ...color, [tool]: c })} />
-            ))}
-          </div>
-        )}
       </nav>
     </main>
   )
