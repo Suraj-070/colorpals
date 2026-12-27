@@ -19,6 +19,7 @@ const PATHS = {
   people: 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM3 20c0-3.5 2.7-6 6-6s6 2.5 6 6M16 4.5a3.5 3.5 0 0 1 0 6.5M18 14.5c2 .8 3 2.800 3 5.5',
   grid: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
   home: 'M4 11l8-7 8 7v9h-5v-6H9v6H4z',
+  pencil: 'M3 21l2-6L16 4a2 2 0 0 1 4 4L9 19zM14 6l4 4M5 15l4 4',
   pen: 'M4 20l1-4L16 5l3 3L8 19zM14 7l3 3',
   marker: 'M9 14l8-9 3 3-9 8zM9 14l-3 4h6l2-2M4 21h16',
   type: 'M5 7V5h14v2M12 5v14M9 19h6',

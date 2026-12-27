@@ -1,6 +1,7 @@
 import getStroke from 'perfect-freehand'
 import { familyOf } from './fonts'
 import { drawStroke } from '../drawing/brush'
+import { grain } from './pencil'
 import type { Stroke } from '../drawing/types'
 
 export interface Ink {
@@ -8,7 +9,8 @@ export interface Ink {
   userId?: string // who wrote it, in a shared notebook
   paper?: string // the paper it was written on; it only shows there
   order?: number // set by the room server
-  tool: 'pen' | 'highlighter' | 'text' | 'doodle'
+  tool: 'pen' | 'pencil' | 'highlighter' | 'text' | 'doodle'
+  dark?: number // how soft the pencil lead is, 0 to 1
   kind?: 'crayon' | 'neon' | 'glitter' | 'pattern' | 'sticker' // doodles only
   shape?: string // pattern and sticker doodles
   color: string
@@ -61,12 +63,13 @@ function relax(points: Ink['points'], passes: number) {
 
 function build(ink: Ink, complete: boolean) {
   const marker = ink.tool === 'highlighter'
+  const lead = ink.tool === 'pencil'
   const outline = getStroke(relax(ink.points, ink.smooth ?? 0), {
     size: ink.size,
-    thinning: marker ? 0 : (ink.thinning ?? 0.5),
+    thinning: marker ? 0 : lead ? 0.6 : (ink.thinning ?? 0.5),
     smoothing: 0.5,
-    streamline: ink.pen ? 0.15 : 0.35, // low, so letters keep the shape you wrote
-    simulatePressure: !marker && !ink.pen,
+    streamline: lead ? 0.2 : ink.pen ? 0.15 : 0.35, // low, so letters keep the shape you wrote
+    simulatePressure: !marker && !lead && !ink.pen,
     last: complete,
   })
   const path = new Path2D()
@@ -251,6 +254,16 @@ export function paintInk(ctx: CanvasRenderingContext2D, ink: Ink, live = false) 
   if (ink.tool === 'text') return paintText(ctx, ink, ink.typing)
   ctx.fillStyle = ink.color
   if (ink.tool === 'doodle') return drawStroke(ctx, asStroke(ink), !live)
+  if (ink.tool === 'pencil') {
+    const press = ink.points.reduce((sum, p) => sum + p[2], 0) / ink.points.length
+    ctx.fillStyle = grain(ctx, ink.color)
+    ctx.globalAlpha = (ink.dark ?? 0.8) * (0.55 + 0.45 * press)
+    ctx.globalCompositeOperation = 'multiply' // going over a line darkens it
+    ctx.fill(live ? build(ink, false) : shapeOf(ink).path)
+    ctx.globalAlpha = 1
+    ctx.globalCompositeOperation = 'source-over'
+    return
+  }
   ctx.globalAlpha = ink.tool === 'highlighter' ? 0.35 : 1
   ctx.globalCompositeOperation = ink.tool === 'highlighter' ? 'multiply' : 'source-over'
   ctx.fill(live ? build(ink, false) : shapeOf(ink).path)

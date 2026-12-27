@@ -140,7 +140,7 @@ function clean(s, userId) {
 
 /** The same care for a line of writing in a notebook room. */
 function cleanInk(s, userId) {
-  if (!s || !['pen', 'highlighter', 'text', 'doodle'].includes(s.tool) || !/^#[0-9a-f]{6}$/i.test(s.color)) return null
+  if (!s || !['pen', 'pencil', 'highlighter', 'text', 'doodle'].includes(s.tool) || !/^#[0-9a-f]{6}$/i.test(s.color)) return null
   if (!Number.isFinite(s.id) || !num(s.size, 0.5, s.tool === 'doodle' ? 200 : 60) || !Array.isArray(s.points)) return null
   if (!s.points.length || s.points.length > 20000) return null
   if (!s.points.every((p) => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite))) return null
@@ -156,7 +156,7 @@ function cleanInk(s, userId) {
     ...(Array.isArray(s.checked) && s.checked.length <= 500 && s.checked.every((n) => Number.isInteger(n) && n >= 0) && { checked: s.checked }),
     ...(/^#[0-9a-f]{6}$/i.test(s.mark) && { mark: s.mark }),
   }
-  return { ...style, ...(PAPERS.includes(s.paper) && { paper: s.paper }), ...(typed && { text: s.text, line: s.line, ...(num(s.wrap, 20, 2000) && { wrap: s.wrap }), ...(/^[a-z]{1,20}$/.test(s.font) && { font: s.font }) }), ...(doodle && { kind: s.kind, ...(/^[a-z]{1,20}$/.test(s.shape) && { shape: s.shape }) }), id: s.id, userId, tool: s.tool, color: s.color, size: s.size, pen: !!s.pen, thinning: num(s.thinning, 0, 1) ? s.thinning : 0.5, smooth: num(s.smooth, 0, 20) ? Math.round(s.smooth) : 0, points: s.points }
+  return { ...style, ...(s.tool === 'pencil' && num(s.dark, 0, 1) && { dark: s.dark }), ...(PAPERS.includes(s.paper) && { paper: s.paper }), ...(typed && { text: s.text, line: s.line, ...(num(s.wrap, 20, 2000) && { wrap: s.wrap }), ...(/^[a-z]{1,20}$/.test(s.font) && { font: s.font }) }), ...(doodle && { kind: s.kind, ...(/^[a-z]{1,20}$/.test(s.shape) && { shape: s.shape }) }), id: s.id, userId, tool: s.tool, color: s.color, size: s.size, pen: !!s.pen, thinning: num(s.thinning, 0, 1) ? s.thinning : 0.5, smooth: num(s.smooth, 0, 20) ? Math.round(s.smooth) : 0, points: s.points }
 }
 
 const bytes = (picture) => (picture?.photo?.length ?? 0) + (picture?.outline?.length ?? 0)

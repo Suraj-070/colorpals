@@ -7,6 +7,7 @@ import { ask, toast } from '../ui/feedback'
 import { Icon } from '../ui/Icons'
 import { boundsOf, boxAt, forgetShapes, indentOf, paintInk, shapeOf, textRows, textWidth, touches, type Ink } from './ink'
 import { figure, FIGURES, type Figure } from './shapes'
+import { createScratch, GAPS, GRADES, loadPencil, pressureFor, savePencil, type Pencil } from './pencil'
 import { familyOf, FONTS, loadFonts } from './fonts'
 import { drawJournal, PAGE, pageAt, pageTop, seatOnPage } from './journal'
 import { makePdf } from './pdf'
@@ -14,8 +15,9 @@ import { drawPaper, lineFor, PAPERS, seatText, type PaperStyle } from './paper'
 import { SHAPE_NAMES, type Shape } from '../drawing/shapes'
 import { SHAPE_ICONS } from '../ui/ToolExtras'
 
-type Tool = 'pen' | 'highlighter' | 'text' | 'eraser' | 'shape' | 'doodle' | 'sticker'
+type Tool = 'pencil' | 'pen' | 'highlighter' | 'text' | 'eraser' | 'shape' | 'doodle' | 'sticker'
 const TOOLS = [
+  { id: 'pencil', name: 'Pencil', icon: 'pencil' },
   { id: 'pen', name: 'Pen', icon: 'pen' },
   { id: 'highlighter', name: 'Marker', icon: 'marker' },
   { id: 'text', name: 'Text', icon: 'type' },
@@ -56,7 +58,9 @@ const DOODLES = ['crayon', 'neon', 'glitter', 'pattern'] as const
 const BRIGHT = ['#e5484d', '#ff9f1c', '#30a46c', '#2f6fed', '#8e4ec6', '#ff6fb5', '#1c1c1e']
 const PAPER = '#fdfcf8'
 const DESK = '#e6e0d4' // around the journal pages
+const STRIP = { zoom: 2.6, h: 150 } // the close-up writing area
 const COLORS = {
+  pencil: ['#3a3a42', '#2f6fed', '#c0392b', '#2e7d4f', '#7a46a8'],
   pen: ['#1c1c1e', '#2f6fed', '#e5484d', '#30a46c', '#8e4ec6'],
   text: ['#1c1c1e', '#2f6fed', '#e5484d', '#30a46c', '#8e4ec6'],
   highlighter: ['#ffea00', '#39ff14', '#00e5ff', '#ff6fb5', '#ff9f1c'],
@@ -64,7 +68,7 @@ const COLORS = {
   shape: ['#1c1c1e', '#2f6fed', '#e5484d', '#30a46c', '#8e4ec6'],
   sticker: BRIGHT,
 }
-const RANGE = { pen: [1, 20, 0.5], highlighter: [8, 48, 1], eraser: [6, 60, 1], text: [14, 60, 2], doodle: [6, 60, 1], shape: [1, 20, 0.5], sticker: [30, 200, 5] }
+const RANGE = { pencil: [1.5, 12, 0.5], pen: [1, 20, 0.5], highlighter: [8, 48, 1], eraser: [6, 60, 1], text: [14, 60, 2], doodle: [6, 60, 1], shape: [1, 20, 0.5], sticker: [30, 200, 5] }
 const SMOOTH = [
   { label: 'Off', passes: 0 },
   { label: 'Medium', passes: 3 },
@@ -104,7 +108,7 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
   const done = useRef<Change[]>([])
   const undone = useRef<Change[]>([])
   const view = useRef({ x: 0, y: 0, scale: 1 }) // screen = paper * scale + (x, y)
-  const drawing = useRef<{ id: number; ink: Ink | null; erased: Ink[]; ahead: Ink['points']; page: number | null; from?: [number, number] } | null>(null)
+  const drawing = useRef<{ id: number; ink: Ink | null; erased: Ink[]; ahead: Ink['points']; page: number | null; from?: [number, number]; strip?: boolean; last?: { x: number; y: number; t: number; p: number } } | null>(null)
   const moving = useRef<{ old: Ink; now: Ink } | null>(null) // typed text being dragged
   const dragging = useRef<number | null>(null) // a pointer pulling the journal from the desk
   const fingers = useRef(new Map<number, { x: number; y: number }>())
@@ -113,13 +117,33 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
   const loaded = useRef(false)
   const [ready, setReady] = useState(false)
   const [tool, setTool] = useState<Tool>('pen')
-  const [color, setColor] = useState({ pen: COLORS.pen[0], highlighter: COLORS.highlighter[0], text: COLORS.text[0], doodle: BRIGHT[0], shape: COLORS.pen[0], sticker: BRIGHT[1] })
-  const [size, setSize] = useState({ pen: 4, highlighter: 22, eraser: 16, text: 24, doodle: 24, shape: 4, sticker: 90 })
+  const [color, setColor] = useState({ pencil: COLORS.pencil[0], pen: COLORS.pen[0], highlighter: COLORS.highlighter[0], text: COLORS.text[0], doodle: BRIGHT[0], shape: COLORS.pen[0], sticker: BRIGHT[1] })
+  const [size, setSize] = useState({ pencil: 4, pen: 4, highlighter: 22, eraser: 16, text: 24, doodle: 24, shape: 4, sticker: 90 })
   const [kind, setKind] = useState<(typeof DOODLES)[number]>('crayon')
   const [shape, setShape] = useState<Shape>('star')
   const [fig, setFig] = useState<Figure>('line')
   const [format, setFormat] = useState<Format>({})
   const [menu, setMenu] = useState(false)
+  const [pencil, setPencil] = useState(loadPencil)
+  const setLead = (change: Partial<Pencil>) => {
+    const next = { ...pencil, ...change }
+    setPencil(next)
+    savePencil(next)
+  }
+  const scratch = useRef<ReturnType<typeof createScratch>>(null)
+  scratch.current ??= createScratch()
+  const lead = useRef<HTMLDivElement>(null) // the pencil drawn under your finger
+  // The close-up: which part of the paper it shows.
+  const [zoomed, setZoomed] = useState(false)
+  const [win, setWin] = useState({ x: 40, y: 80, left: 40 })
+  const winNow = useRef(win)
+  winNow.current = win
+  const stripOn = zoomed && tool === 'pencil'
+  const stripNow = useRef(stripOn)
+  stripNow.current = stripOn
+  const strip = useRef<HTMLCanvasElement>(null)
+  const advance = useRef(0)
+  const stripWidth = () => (strip.current?.clientWidth ?? 390) / STRIP.zoom
   const [font, setFont] = useState(() => {
     try {
       return localStorage.getItem('colorpals.font') ?? 'caveat'
@@ -281,6 +305,46 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
       ctx.fillText(name, at[0] + 8 / scale, at[1] - 6 / scale)
     }
     if (gliding) redrawLive()
+    if (stripNow.current) {
+      ctx.strokeStyle = '#5646e5'
+      ctx.lineWidth = 1.5 / scale
+      ctx.setLineDash([5 / scale, 4 / scale])
+      ctx.strokeRect(winNow.current.x, winNow.current.y, stripWidth(), STRIP.h / STRIP.zoom)
+      ctx.setLineDash([])
+      renderStrip()
+    }
+  }
+  const renderStrip = () => {
+    const canvas = strip.current
+    if (!canvas) return
+    const dpr = window.devicePixelRatio || 1
+    if (canvas.width !== Math.round(canvas.clientWidth * dpr) || canvas.height !== Math.round(canvas.clientHeight * dpr)) {
+      canvas.width = Math.round(canvas.clientWidth * dpr)
+      canvas.height = Math.round(canvas.clientHeight * dpr)
+    }
+    const ctx = canvas.getContext('2d')!
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.fillStyle = PAPER
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+    const { x, y } = winNow.current
+    const k = STRIP.zoom
+    ctx.setTransform(dpr * k, 0, 0, dpr * k, -x * k * dpr, -y * k * dpr)
+    const right = x + canvas.clientWidth / k
+    const bottom = y + STRIP.h / k
+    ctx.save()
+    ctx.beginPath()
+    ctx.rect(x, y, right - x, bottom - y)
+    ctx.clip()
+    if (style.current === 'journal') drawJournal(ctx, pageCount(), y, bottom)
+    else drawPaper(ctx, style.current, x, y, right, bottom)
+    for (const ink of inks.current) {
+      if (!onPaper(ink) || !onLeaf(ink)) continue
+      const { box } = shapeOf(ink)
+      if (box.x1 > x && box.x0 < right && box.y1 > y && box.y0 < bottom) paintInk(ctx, ink)
+    }
+    const active = drawing.current
+    if (active?.ink) paintInk(ctx, active.ink, true)
+    ctx.restore()
   }
   /** Adds one finished line on top, without repainting everything under it. */
   const stamp = (ink: Ink) => {
@@ -571,6 +635,110 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
     return [(p.x - x) / scale, (p.y - y) / scale, e.pressure || 0.5]
   }
 
+  // With the pencil, a fingertip writes a little above and beside itself, so it hides nothing.
+  const offsetFor = (e: { pointerType: string }) =>
+    tool === 'pencil' && e.pointerType === 'touch' ? { x: pencil.left ? 18 : -18, y: -GAPS[pencil.gap] } : { x: 0, y: 0 }
+  const aim = (e: { clientX: number; clientY: number; pressure: number }, by: { x: number; y: number }) => ({ clientX: e.clientX + by.x, clientY: e.clientY + by.y, pressure: e.pressure })
+  const showLead = (at: { clientX: number; clientY: number } | null) => {
+    const el = lead.current
+    if (!el) return
+    if (!at) return void (el.style.opacity = '0.35')
+    el.style.opacity = '1'
+    el.style.transform = `translate(${at.clientX}px, ${at.clientY}px)`
+  }
+  /** How hard the finger seems to press: a real stylus tells us, a finger is judged by its speed. */
+  const press = (e: { clientX: number; clientY: number; pressure: number; pointerType: string; timeStamp: number }) => {
+    const active = drawing.current!
+    const last = active.last!
+    const distance = Math.hypot(e.clientX - last.x, e.clientY - last.y)
+    const speed = distance / Math.max(8, e.timeStamp - last.t)
+    const p = e.pointerType === 'pen' && e.pressure ? e.pressure : pressureFor(speed, last.p)
+    active.last = { x: e.clientX, y: e.clientY, t: e.timeStamp, p }
+    if (distance && pencil.sound) scratch.current!.move(speed)
+    return p
+  }
+  const startLead = (e: PointerEvent) => {
+    drawing.current!.last = { x: e.clientX, y: e.clientY, t: e.timeStamp, p: 0.7 }
+    drawing.current!.ink!.points[0][2] = 0.7
+    if (pencil.sound) scratch.current!.start()
+    navigator.vibrate?.(6) // a small tick where the phone allows it
+  }
+
+  // The close-up writes straight onto the paper it shows.
+  const stripPoint = (e: { clientX: number; clientY: number }): Ink['points'][number] => {
+    const rect = strip.current!.getBoundingClientRect()
+    const { x, y } = winNow.current
+    return [x + (e.clientX - rect.left) / STRIP.zoom, y + Math.min(STRIP.h, Math.max(0, e.clientY - rect.top)) / STRIP.zoom, 0.7]
+  }
+  const stripDown = (e: PointerEvent) => {
+    if (!ready || locked || e.button !== 0 || drawing.current) return
+    e.preventDefault()
+    clearTimeout(advance.current)
+    strip.current!.setPointerCapture(e.pointerId)
+    const at = aim(e.nativeEvent, offsetFor(e))
+    const p = stripPoint(at)
+    drawing.current = {
+      id: e.pointerId, erased: [], ahead: [], strip: true,
+      page: style.current === 'journal' ? leaf.current : null,
+      ink: { id: newId(), paper: style.current, tool: 'pencil', color: color.pencil, size: size.pencil * 0.6, dark: GRADES[pencil.grade], pen: false, smooth: SMOOTH[smooth].passes, points: [p] },
+    }
+    sent.current = { at: 0, points: 0 }
+    startLead(e)
+    showLead(at)
+    redrawLive()
+  }
+  const stripMove = (e: PointerEvent) => {
+    const active = drawing.current
+    if (active?.id !== e.pointerId || !active.strip || !active.ink) return
+    const by = offsetFor(e)
+    const samples = e.nativeEvent.getCoalescedEvents?.() ?? []
+    for (const sample of samples.length ? samples : [e.nativeEvent]) {
+      const p = stripPoint(aim(sample, by))
+      const [x, y] = active.ink.points[active.ink.points.length - 1]
+      if (Math.hypot(p[0] - x, p[1] - y) * STRIP.zoom >= 0.7) active.ink.points.push([p[0], p[1], press(sample)])
+    }
+    showLead(aim(e, by))
+    const [px, py] = stripPoint(aim(e, by))
+    share([px, py])
+    redrawLive()
+  }
+  /** Moves the close-up along, and down a line at the right edge. */
+  const step = (direction: 'on' | 'back' | 'line') => {
+    clearTimeout(advance.current)
+    const width = stripWidth()
+    const view_ = view.current
+    const edge = style.current === 'journal' ? PAGE.w - 20 : ((paper.current?.clientWidth ?? 390) - view_.x) / view_.scale
+    const at = winNow.current
+    let next = { ...at, x: at.x + (direction === 'back' ? -0.6 : 0.6) * width }
+    if (direction === 'line' || (direction === 'on' && next.x + width * 0.5 > edge)) next = { ...at, x: at.left, y: at.y + 36 }
+    setWin(next)
+    // Keep the dashed window in sight on the page above.
+    const low = (next.y + STRIP.h / STRIP.zoom) * view_.scale + view_.y - (paper.current?.clientHeight ?? 0)
+    if (low > 0) move(0, -low - 8)
+  }
+  const stripUp = (e: PointerEvent) => {
+    const active = drawing.current
+    if (active?.id !== e.pointerId || !active.strip) return
+    const last = active.ink!.points[active.ink!.points.length - 1]
+    up(e)
+    // Wait for a pause, so the window never slides in the middle of a word.
+    if (last[0] > winNow.current.x + stripWidth() * 0.72) advance.current = window.setTimeout(() => step('on'), 800)
+  }
+  /** Touching the page while the close-up is open moves the window there. */
+  const placeWindow = (e: { clientX: number; clientY: number }) => {
+    const [x, y] = point({ ...e, pressure: 0 })
+    const left = Math.max(0, x - stripWidth() * 0.2)
+    setWin({ x: left, y: y - STRIP.h / STRIP.zoom / 2, left })
+  }
+  useEffect(() => {
+    if (stripOn) redrawLive()
+    else redraw()
+  }, [stripOn, win]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => {
+    clearTimeout(advance.current)
+    scratch.current?.close()
+  }, [])
+
   const mine = (ink: Ink) => onPaper(ink) && onLeaf(ink) && (!room || !ink.userId || ink.userId === me.current)
 
   const erase = (x: number, y: number) => {
@@ -709,6 +877,12 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
     e.preventDefault()
     if (edit) return box.current?.blur() // a tap outside finishes the text
     top.current!.setPointerCapture(e.pointerId)
+    if (stripOn && e.isPrimary) {
+      placeWindow(e)
+      fingers.current.set(e.pointerId, local(e))
+      dragging.current = null
+      return
+    }
     if (e.pointerType === 'pen' && fingerDraws) chooseFinger(false)
     if (tool === 'text') {
       if (e.pointerType !== 'touch') fingers.current.clear()
@@ -727,11 +901,12 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
         renderLive()
         return
       }
-      if (!fingerDraws || locked) return
+      if ((!fingerDraws && tool !== 'pencil') || locked) return
     } else {
       fingers.current.clear() // the pen wins over a resting hand
     }
-    const p = point(e)
+    const at = aim(e.nativeEvent, offsetFor(e))
+    const p = point(at)
     const page = style.current === 'journal' ? pageAt(p[0], p[1]) : null
     if (style.current === 'journal' && page !== leaf.current && tool !== 'eraser') {
       // Off the page: pull the journal around instead.
@@ -748,13 +923,17 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
       ink: tool === 'eraser' ? null : {
         id: Date.now() + Math.random(),
         paper: style.current,
-        ...(tool === 'shape' ? { tool: 'pen' as const } : tool === 'doodle' ? { tool, kind, ...(kind === 'pattern' && { shape }) } : tool === 'sticker' ? { tool: 'doodle' as const, kind: tool, shape } : { tool }),
+        ...(tool === 'pencil' ? { tool, dark: GRADES[pencil.grade] } : tool === 'shape' ? { tool: 'pen' as const } : tool === 'doodle' ? { tool, kind, ...(kind === 'pattern' && { shape }) } : tool === 'sticker' ? { tool: 'doodle' as const, kind: tool, shape } : { tool }),
         color: color[tool], size: size[tool], points: [p],
         // Shapes keep one even width and sharp corners.
         ...(tool === 'shape' ? { pen: true, smooth: 0, thinning: 0 } : { pen: e.pointerType === 'pen', smooth: SMOOTH[smooth].passes, thinning: NIBS[nib].thinning }),
       },
     }
     sent.current = { at: 0, points: 0 }
+    if (tool === 'pencil') {
+      startLead(e)
+      showLead(at)
+    }
     if (tool === 'eraser') erase(p[0], p[1])
     else renderLive()
   }
@@ -774,6 +953,7 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
   }
 
   const moved = (e: PointerEvent) => {
+    if (stripNow.current && !drawing.current && fingers.current.size === 1 && fingers.current.has(e.pointerId)) return placeWindow(e)
     const active = drawing.current?.id === e.pointerId ? drawing.current : null
     const before = fingers.current.get(e.pointerId)
     if (before && !active) {
@@ -799,15 +979,16 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
       } else if (!fingerDraws || dragging.current === e.pointerId) move(after.x - before.x, after.y - before.y)
       return
     }
+    const by = offsetFor(e)
     if (room && !locked) {
-      const [x, y] = point(e.nativeEvent)
+      const [x, y] = point(aim(e.nativeEvent, by))
       share([x, y])
     }
     if (!active) return
     const native = e.nativeEvent
     const samples = native.getCoalescedEvents?.() ?? []
     for (const sample of samples.length ? samples : [native]) {
-      let p = point(sample)
+      let p = point(aim(sample, by))
       if (active.page !== null && active.ink) {
         const top = pageTop(active.page)
         p = [Math.min(PAGE.w, Math.max(0, p[0])), Math.min(top + PAGE.h, Math.max(top, p[1])), p[2]]
@@ -829,9 +1010,11 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
       } else {
         // Samples closer than this on screen are only noise.
         const [x, y] = active.ink.points[active.ink.points.length - 1]
-        if (Math.hypot(p[0] - x, p[1] - y) * view.current.scale >= 0.7) active.ink.points.push(p)
+        if (Math.hypot(p[0] - x, p[1] - y) * view.current.scale >= 0.7)
+          active.ink.points.push(active.ink.tool === 'pencil' ? [p[0], p[1], press(sample)] : p)
       }
     }
+    if (tool === 'pencil') showLead(aim(e, by))
     if (active.ink) {
       // Where the browser thinks the Pencil is heading, to hide some of the lag.
       active.ahead = e.pointerType === 'pen' && active.ink.kind !== 'sticker' && tool !== 'shape' ? (native.getPredictedEvents?.() ?? []).slice(0, 2).map(point) : []
@@ -860,6 +1043,8 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
     const active = drawing.current
     if (active?.id !== e.pointerId) return
     drawing.current = null
+    scratch.current!.stop()
+    showLead(null)
     const ink = active.ink
     // A shape that was only tapped is nothing.
     const tiny = ink && tool === 'shape' && ink.points.every((p) => Math.hypot(p[0] - active.from![0], p[1] - active.from![1]) < 4)
@@ -1069,6 +1254,22 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
       </header>
 
       {/* Options for the tool in hand. Above the paper, so the keyboard never covers them. */}
+      {/* The pencil follows the tip. It is placed in screen coordinates, over everything. */}
+      {tool === 'pencil' && (
+        <div ref={lead} aria-hidden="true" data-testid="lead" className="pointer-events-none fixed left-0 top-0 z-30 opacity-0">
+          <svg width="90" height="150" viewBox="-45 0 90 150" className="absolute -left-[45px] top-0 overflow-visible drop-shadow-md">
+            <g transform={`rotate(${pencil.left ? 18 : -18})`}>
+              <path d="M0 0L-7 20H7Z" fill="#e8c39e" />
+              <path d="M0 0L-2.5 7H2.5Z" fill={color.pencil} />
+              <rect x="-7" y="20" width="14" height="74" fill="#f5b82e" />
+              <rect x="-2" y="20" width="4" height="74" fill="#e09f12" />
+              <rect x="-7" y="94" width="14" height="9" fill="#b9bcc6" />
+              <rect x="-7" y="103" width="14" height="12" rx="4" fill="#f08a9b" />
+            </g>
+          </svg>
+        </div>
+      )}
+
       <div role="toolbar" aria-label="Tool options" className="relative z-10 flex items-center gap-1.5 overflow-x-auto border-b border-black/5 bg-white px-3 py-2 [scrollbar-width:none]">
         {tool === 'text' ? (
           <>
@@ -1113,6 +1314,27 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
           </>
         ) : (
           <>
+            {tool === 'pencil' && (
+              <>
+                <button className={`${chip} ${zoomed ? chosen : ''}`} aria-pressed={zoomed} onClick={() => {
+                  if (!zoomed) {
+                    // Start the close-up near the top of what is on screen.
+                    const { x, y, scale } = view.current
+                    const left = style.current === 'journal' ? 74 : Math.max(0, (20 - x) / scale)
+                    setWin({ x: left, y: style.current === 'journal' ? pageTop(leaf.current) + 108 - 36 : (60 - y) / scale, left })
+                  }
+                  setZoomed(!zoomed)
+                }}><Icon name="search" className="h-4 w-4" />Zoom write</button>
+                {(Object.keys(GRADES) as Pencil['grade'][]).map((g) => (
+                  <button key={g} aria-pressed={pencil.grade === g} className={`${chip} ${pencil.grade === g ? chosen : ''}`} onClick={() => setLead({ grade: g })}>{g}</button>
+                ))}
+                {divider}
+                <button className={chip} title="How far the tip sits above your finger" onClick={() => setLead({ gap: pencil.gap === 'Near' ? 'Mid' : pencil.gap === 'Mid' ? 'Far' : 'Near' })}>Tip: {pencil.gap}</button>
+                <button className={chip} onClick={() => setLead({ left: !pencil.left })}>{pencil.left ? 'Left hand' : 'Right hand'}</button>
+                <button className={chip} aria-pressed={pencil.sound} onClick={() => setLead({ sound: !pencil.sound })}>Sound: {pencil.sound ? 'On' : 'Off'}</button>
+                {divider}
+              </>
+            )}
             {tool === 'shape' && FIGURES.map((name) => (
               <button key={name} aria-pressed={fig === name} className={`${chip} capitalize ${fig === name ? chosen : ''}`} onClick={() => setFig(name)}>{name}</button>
             ))}
@@ -1220,6 +1442,30 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
           </div>
         )}
       </div>
+
+      {stripOn && (
+        <section aria-label="Zoom writing" className="border-t-2 border-accent bg-white">
+          <div className="flex items-center gap-1.5 px-3 py-1.5">
+            <span className="mr-auto text-xs text-neutral-500">Write below. Tap the page to move.</span>
+            <button className={chip} aria-label="Move back" onClick={() => step('back')}>←</button>
+            <button className={chip} aria-label="Move on" onClick={() => step('on')}>→</button>
+            <button className={chip} aria-label="New line" onClick={() => step('line')}>↵</button>
+            <button className={chip} aria-label="Close zoom writing" onClick={() => setZoomed(false)}><Icon name="close" className="h-4 w-4" /></button>
+          </div>
+          {/* The shaded part under the paper is room for your finger while the tip writes above it. */}
+          <canvas
+            ref={strip}
+            aria-label="Close-up paper"
+            className="block w-full touch-none select-none"
+            style={{ height: STRIP.h + GAPS[pencil.gap], background: '#eeeefc' }}
+            onPointerDown={stripDown}
+            onPointerMove={stripMove}
+            onPointerUp={stripUp}
+            onPointerCancel={stripUp}
+            onContextMenu={(e) => e.preventDefault()}
+          />
+        </section>
+      )}
 
       <nav aria-label="Writing tools" className="flex justify-center border-t border-black/5 bg-white px-1 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))]">
         <div className="flex w-full max-w-xl justify-between">
