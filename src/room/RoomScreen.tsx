@@ -16,12 +16,18 @@ export function RoomScreen({ roomId, mode, onLeave, onMode }: Props) {
   const saved = `colorpals.name.${roomId}` // per tab, so a refresh rejoins
   const [name, setName] = useState(() => {
     try {
-      return sessionStorage.getItem(saved) ?? ''
+      return sessionStorage.getItem(saved) ?? localStorage.getItem('colorpals.nickname') ?? ''
     } catch {
       return ''
     }
   })
-  const [remembered] = useState(!!name)
+  const [remembered] = useState(() => {
+    try {
+      return !!sessionStorage.getItem(saved) // only a refresh rejoins by itself
+    } catch {
+      return false
+    }
+  })
   const rejoined = useRef(false)
   const [joined, setJoined] = useState<{ session: Session; page: Sheet }>()
   const [session, setSession] = useState<Session>()
@@ -44,6 +50,7 @@ export function RoomScreen({ roomId, mode, onLeave, onMode }: Props) {
       if (!page) throw new Error('This page is not available.')
       try {
         sessionStorage.setItem(saved, name.trim())
+        localStorage.setItem('colorpals.nickname', name.trim())
       } catch {
         // private mode: ask again after a refresh
       }
@@ -74,6 +81,7 @@ export function RoomScreen({ roomId, mode, onLeave, onMode }: Props) {
         }}
       >
         <h1 className="text-2xl font-semibold">Join the room</h1>
+        {roomId.length === 6 && <p className="font-mono text-xl tracking-[0.3em]">{roomId}</p>}
         <input autoFocus maxLength={16} aria-label="Nickname" placeholder="Nickname" value={name} onChange={(e) => setName(e.target.value)} className="h-11 select-text rounded-xl bg-white px-4" />
         <button className="h-11 rounded-full bg-neutral-900 font-medium text-white disabled:opacity-35" disabled={!name.trim() || !!session}>
           {session ? 'Joining…' : 'Join'}

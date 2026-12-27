@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Sheet } from '../pages/pages'
-import { RoomPanel } from '../room/RoomPanel'
+import { Presence, RoomPanel } from '../room/RoomPanel'
 import type { Session, Status } from '../room/session'
 import { ColorBar } from '../ui/ColorBar'
 import { ask, Spinner, toast } from '../ui/feedback'
@@ -65,6 +65,13 @@ export function PaintCanvas({ page, mode, onBack, onMode, room, onShare }: Props
   const [status, setStatus] = useState<Status>()
   useEffect(() => room?.watch(setStatus), [room])
   const [panel, setPanel] = useState(false)
+  // A new room opens on its invite.
+  const invited = useRef(false)
+  useEffect(() => {
+    if (invited.current || !status?.online || !status.host || status.people.length !== 1) return
+    invited.current = true
+    setPanel(true)
+  }, [status])
   const locked = !!status && (!!status.gone || (status.locked && !status.host))
   const [options, setOptions] = useState({ tool: 'crayon' as Options['tool'], color: PALETTES.Basics[4], inside: true, opacity: 1, smoothing: 0.5, color2: PALETTES.Basics[6], shape: 'star', angle: 0 })
   const [second, setSecond] = useState(false) // which gradient colour the palette sets
@@ -255,8 +262,10 @@ export function PaintCanvas({ page, mode, onBack, onMode, room, onShare }: Props
         {room && status && !status.gone && (status.error || !status.online || locked) && (
           <p role="status" className="absolute inset-x-0 top-2 mx-auto w-fit rounded-full bg-neutral-900 px-3 py-1 text-sm text-white">
             {status.error || (status.online ? 'The host locked painting' : 'Connecting…')}
+            {!status.online && <button className="ml-3 font-semibold underline" onClick={room.reconnect}>Retry now</button>}
           </p>
         )}
+        {room && status && !status.gone && <Presence status={status} onOpen={() => setPanel(true)} />}
         {room && status && panel && !status.gone && <RoomPanel session={room} status={status} onClose={() => setPanel(false)} />}
         {status?.gone && (
           <div role="alert" className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/50 text-white">

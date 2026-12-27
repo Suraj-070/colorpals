@@ -1,5 +1,6 @@
+import { useEffect, useRef } from 'react'
 import { ask, toast } from '../ui/feedback'
-import type { Session, Status } from './session'
+import type { Person, Session, Status } from './session'
 
 interface Props {
   session: Session
@@ -7,31 +8,81 @@ interface Props {
   onClose: () => void
 }
 
-/** Link and people; the host also gets the controls. */
-export function RoomPanel({ session, status, onClose }: Props) {
-  const invite = async () => {
-    const url = window.location.href
-    try {
-      if (window.matchMedia('(pointer: coarse)').matches && navigator.share) return await navigator.share({ url })
-      await navigator.clipboard.writeText(url)
-      toast('Link copied')
-    } catch (error) {
-      if ((error as Error).name !== 'AbortError') toast('Could not copy. Copy the address from the browser bar.')
-    }
-  }
-  const button = 'h-10 rounded-full bg-neutral-100 px-4 text-sm font-medium'
+const COLORS = ['#e11d48', '#ea580c', '#059669', '#0284c7', '#7c3aed', '#c026d3']
+const colorOf = (id: string) => COLORS[[...id].reduce((sum, c) => sum + c.charCodeAt(0), 0) % COLORS.length]
+
+const Face = ({ person }: { person: Person }) => (
+  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-sm font-semibold text-white ring-2 ring-white" style={{ background: colorOf(person.userId) }}>
+    {person.name[0]?.toUpperCase()}
+  </span>
+)
+
+/** Who is here, always on screen. Says when someone comes or goes. */
+export function Presence({ status, onOpen }: { status: Status; onOpen: () => void }) {
+  const before = useRef<Person[]>(null)
+  useEffect(() => {
+    if (!status.online) return
+    const was = before.current
+    before.current = status.people
+    if (!was?.length) return
+    const missing = (from: Person[], list: Person[]) => from.find((p) => !list.some((q) => q.userId === p.userId))
+    const came = missing(status.people, was)
+    const went = missing(was, status.people)
+    if (came) toast(`${came.name} joined`)
+    else if (went) toast(`${went.name} left`)
+  }, [status.people, status.online])
 
   return (
-    <div className="absolute right-2 top-2 flex max-h-[90%] w-64 flex-col gap-2 overflow-y-auto rounded-2xl bg-white p-3 shadow-lg">
+    <button className="absolute left-2 top-2 flex items-center -space-x-2 rounded-full" aria-label={`${status.people.length} in the room`} onClick={onOpen}>
+      {status.people.map((person) => (
+        <Face key={person.userId} person={person} />
+      ))}
+    </button>
+  )
+}
+
+/** The code and link to invite with, and who is here; the host also gets the controls. */
+export function RoomPanel({ session, status, onClose }: Props) {
+  const url = `${window.location.origin}/?room=${session.id}`
+  const short = session.id.length === 6
+  const copy = async (text: string, done: string) => {
+    try {
+      await navigator.clipboard.writeText(text)
+      toast(done)
+    } catch {
+      toast('Could not copy. Copy the address from the browser bar.')
+    }
+  }
+  const share = async () => {
+    if (!navigator.share) return copy(url, 'Link copied')
+    try {
+      await navigator.share({ title: 'ColorPals', text: short ? `Colour with me! Room code: ${session.id}` : 'Colour with me!', url })
+    } catch (error) {
+      if ((error as Error).name !== 'AbortError') copy(url, 'Link copied')
+    }
+  }
+  const button = 'h-10 shrink-0 rounded-full bg-neutral-100 px-4 text-sm font-medium'
+
+  return (
+    <div className="absolute right-2 top-2 z-10 flex max-h-[90%] w-72 flex-col gap-2 overflow-y-auto rounded-2xl bg-white p-3 shadow-lg">
       <div className="flex items-center justify-between">
-        <h2 className="font-semibold">Room</h2>
+        <h2 className="font-semibold">Invite friends</h2>
         <button className={button} aria-label="Close panel" onClick={onClose}>✕</button>
       </div>
-      <button className={button} onClick={invite}>Copy link</button>
+      {short && (
+        <button className="shrink-0 rounded-2xl bg-neutral-100 py-3" aria-label={`Copy room code ${session.id}`} onClick={() => copy(session.id, 'Code copied')}>
+          <span className="block font-mono text-3xl font-bold tracking-[0.25em]">{session.id}</span>
+          <span className="text-xs text-neutral-500">Tap to copy the code</span>
+        </button>
+      )}
+      <button className={`${button} !bg-neutral-900 text-white`} onClick={share}>Share invite</button>
+      <button className={button} onClick={() => copy(url, 'Link copied')}>Copy link</button>
+      <h3 className="pt-1 text-sm text-neutral-500">{status.people.length} of 6 here</h3>
       <ul className="text-sm">
         {status.people.map((person) => (
-          <li key={person.userId} className="flex h-10 items-center justify-between gap-2">
-            <span className="truncate">
+          <li key={person.userId} className="flex h-11 items-center gap-2">
+            <Face person={person} />
+            <span className="min-w-0 flex-1 truncate">
               {person.name}
               {person.userId === status.me && ' (you)'}
               {person.host && ' · host'}

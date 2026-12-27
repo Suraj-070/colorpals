@@ -15,6 +15,7 @@ interface Props {
   onOpen: (id: string) => void
   onMode: (mode: Mode) => void
   onShare: (id: string) => void // paint this one together
+  onJoin: (code: string) => void
 }
 
 const LEVELS = ['Any level', 'Easy', 'Medium', 'Hard']
@@ -28,12 +29,13 @@ export const Art = ({ page, className }: { page: Page; className: string }) => p
   </svg>
 )
 
-export function Library({ mode, onOpen, onMode, onShare }: Props) {
+export function Library({ mode, onOpen, onMode, onShare, onJoin }: Props) {
   const [saved, setSaved] = useState<string[]>([])
   const [search, setSearch] = useState('')
   const [category, setCategory] = useState('All')
   const [level, setLevel] = useState(LEVELS[0])
   const [together, setTogether] = useState(false) // choosing a picture to share
+  const [code, setCode] = useState('')
   const all = useRef<HTMLElement>(null)
   const toPages = () => all.current?.scrollIntoView({ behavior: 'smooth' })
   const pick = (id: string) => (together ? onShare(id) : onOpen(id))
@@ -167,8 +169,29 @@ export function Library({ mode, onOpen, onMode, onShare }: Props) {
             }}
           >
             <span className="font-semibold">🤝 Colour together</span>
-            <span className={about}>Choose a picture, then send the link</span>
+            <span className={about}>Choose a picture, then send the code or link</span>
           </button>
+          <form
+            className="col-span-2 flex flex-wrap items-center gap-2 rounded-2xl bg-white p-4 shadow-sm sm:col-span-4"
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (code.length === 6) onJoin(code)
+            }}
+          >
+            <label htmlFor="room-code" className="mr-auto font-semibold">Got a room code?</label>
+            <input
+              id="room-code"
+              value={code}
+              autoCapitalize="characters"
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="ABC234"
+              className="h-11 w-36 rounded-full border border-neutral-300 px-4 text-center font-mono text-lg tracking-widest"
+              // A pasted invite link works too.
+              onChange={(e) => setCode((/room=([\w-]+)/.exec(e.target.value)?.[1] ?? e.target.value).replace(/[^a-z0-9]/gi, '').toUpperCase().slice(0, 6))}
+            />
+            <button className="h-11 rounded-full bg-neutral-900 px-5 font-medium text-white disabled:opacity-40" disabled={code.length !== 6}>Join</button>
+          </form>
           <button className={`${card} col-span-2 bg-gradient-to-br from-emerald-200 to-teal-100`} onClick={() => onOpen('notebook')}>
             <span className="font-semibold">📓 Notebook</span>
             <span className={about}>Write, journal and doodle</span>

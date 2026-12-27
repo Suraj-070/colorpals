@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto'
+import { createHash, randomInt } from 'node:crypto'
 import { createServer } from 'node:http'
 import express from 'express'
 import { Server } from 'socket.io'
@@ -30,6 +30,28 @@ const TOOLS = ['brush', 'crayon', 'marker', 'pencil', 'eraser', 'fill', 'glitter
 const SHAPES = ['star', 'heart', 'flower', 'moon', 'cloud', 'dot']
 
 const rooms = new Map() // the live copy; the store is its backup
+
+// Short enough to say out loud: no 0/O or 1/I/L.
+const CODE = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'
+const newCode = () => {
+  let code
+  do code = Array.from({ length: 6 }, () => CODE[randomInt(CODE.length)]).join('')
+  while (rooms.has(code))
+  return code
+}
+
+// Stops someone trying code after code until one opens.
+const misses = new Map()
+setInterval(() => misses.clear(), 10 * 60 * 1000).unref()
+const NO_ROOM = 'No room with that code. It may have closed.'
+function lookUp(socket, id) {
+  const from = String(socket.handshake.headers['x-forwarded-for'] ?? socket.handshake.address).split(',')[0]
+  if ((misses.get(from) ?? 0) >= 30) return { error: 'Too many wrong codes. Wait a few minutes.' }
+  const room = rooms.get(id)
+  if (room) return { room }
+  misses.set(from, (misses.get(from) ?? 0) + 1)
+  return { error: NO_ROOM }
+}
 const images = openImages(process.env)
 const store = await openStore(process.env.MONGODB_URI, lifeOf, images)
 
@@ -98,7 +120,7 @@ const num = (v, lo, hi) => typeof v === 'number' && v >= lo && v <= hi
 function clean(s, userId) {
   if (!s || !TOOLS.includes(s.tool) || !/^#[0-9a-f]{6}$/i.test(s.color)) return null
   if (!num(s.size, 0, 200) || !num(s.opacity, 0, 1) || !Array.isArray(s.points)) return null
-  if (!s.points.length || s.points.length > 5000) return null
+  if (!s.points.length || s.points.length > 20000) return null
   if (!s.points.every((p) => Array.isArray(p) && p.length >= 4 && p.length <= 5 && p.every(Number.isFinite))) return null
   return {
     ...(/^[a-z0-9]{1,12}$/.test(s.variant) && { variant: s.variant }),
@@ -168,7 +190,7 @@ io.on('connection', (socket) => {
     const used = [...rooms.values()].reduce((sum, r) => sum + bytes(r.picture), 0)
     if (rooms.size >= MAX_ROOMS || used + bytes(picture) > MAX_ALL_PICTURES)
       return ack({ error: 'The server is full. Try again later.' })
-    const id = randomBytes(9).toString('base64url')
+    const id = newCode()
     rooms.set(id, { pageId: text(pageId, 40), picture, strokes: [], order: 0, hostId: hash(key), locked: false, banned: new Set() })
     expire(id)
     if (picture && images)
@@ -178,13 +200,13 @@ io.on('connection', (socket) => {
   })
 
   on('peek', ({ room }, ack) => {
-    const found = rooms.get(room)
-    ack(found ? { pageId: found.pageId, picture: found.picture } : { error: 'This room has closed.' })
+    const { room: found, error } = lookUp(socket, room)
+    ack(found ? { pageId: found.pageId, picture: found.picture } : { error })
   })
 
   on('join', ({ room, name, key }, ack) => {
-    const found = rooms.get(room)
-    if (!found) return ack({ error: 'This room has closed.' })
+    const { room: found, error } = lookUp(socket, room)
+    if (!found) return ack({ error })
     // Others see userId but never the key, so nobody can undo as someone else.
     const userId = hash(key)
     if (found.banned.has(userId)) return ack({ error: 'The host removed you from this room.' })
@@ -200,14 +222,20 @@ io.on('connection', (socket) => {
   })
 
   const isHost = () => current()?.hostId === socket.data.userId
-  const blocked = () => current().locked && !isHost()
+  const blocked = () => current()?.locked && !isHost()
 
   on('stroke', (data) => {
     const room = current()
-    if (!room || room.pageId === 'notebook' || room.strokes.length >= MAX_STROKES) return
-    if (blocked()) return socket.emit('removed', text(data.id, 40)) // drop it from their screen
+    if (!room || room.pageId === 'notebook') return
+    // A refused stroke must leave the sender's screen too, or it waits there for ever.
+    const refuse = (why) => {
+      socket.emit('removed', text(data.id, 40))
+      if (why) socket.emit('notice', why)
+    }
+    if (blocked()) return refuse()
+    if (room.strokes.length >= MAX_STROKES) return refuse('This room is full of paint. Start a new room.')
     const stroke = clean(data, socket.data.userId)
-    if (!stroke) return
+    if (!stroke) return refuse('That stroke could not be shared.')
     const known = room.strokes.find((s) => s.id === stroke.id)
     if (known) return socket.emit('stroke', known)
     stroke.order = ++room.order

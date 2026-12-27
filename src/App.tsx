@@ -42,6 +42,12 @@ export function App() {
   )
 }
 
+// New codes are six letters and can be typed in any case. Older links are longer.
+function roomInAddress() {
+  const room = new URLSearchParams(window.location.search).get('room')
+  return room?.length === 6 ? room.toUpperCase() : room
+}
+
 function Screens() {
   useSyncExternalStore(watchPages, pagesVersion)
   const [mode, setMode] = useState(() => read('mode') as Mode | null)
@@ -70,11 +76,19 @@ function Screens() {
     return () => window.removeEventListener('popstate', back)
   }, [])
 
-  const [roomId, setRoomId] = useState(() => new URLSearchParams(window.location.search).get('room'))
+  const [roomId, setRoomId] = useState(roomInAddress)
+  // A room gets its own history entry, so the back button leaves it.
   const goTo = (room: string | null) => {
-    window.history.replaceState(window.history.state, '', room ? `?room=${room}` : window.location.pathname)
+    if (room) window.history.pushState({ ...window.history.state, room: true }, '', `?room=${room}`)
+    else if (window.history.state?.room) return window.history.back()
+    else window.history.replaceState(window.history.state, '', window.location.pathname)
     setRoomId(room)
   }
+  useEffect(() => {
+    const moved = () => setRoomId(roomInAddress())
+    window.addEventListener('popstate', moved)
+    return () => window.removeEventListener('popstate', moved)
+  }, [])
   const [sharing, setSharing] = useState(false)
   const share = async (id = pageId) => {
     try {
@@ -123,8 +137,9 @@ function Screens() {
     }
   }, [pageId, isPhoto])
 
+  // An invited friend goes straight to the room, without choosing a mode first.
+  if (roomId) return <RoomScreen key={roomId} roomId={roomId} mode={mode || 'artist'} onLeave={() => goTo(null)} onMode={pickMode} />
   if (!mode) return <Start onPick={pickMode} />
-  if (roomId) return <RoomScreen roomId={roomId} mode={mode} onLeave={() => goTo(null)} onMode={pickMode} />
   if (pageId === 'profile') return <Profile onBack={() => open('')} onOpen={open} />
   if (pageId === 'notebook') return <NotebookScreen onBack={() => open('')} onShare={shareNotebook} />
   const page = isPhoto ? (photo?.id === pageId ? photo : undefined) : findPage(pageId)
@@ -142,7 +157,7 @@ function Screens() {
   if (!page)
     return (
       <>
-        <Library mode={mode} onOpen={open} onMode={pickMode} onShare={share} />
+        <Library mode={mode} onOpen={open} onMode={pickMode} onShare={share} onJoin={goTo} />
         {busy}
       </>
     )

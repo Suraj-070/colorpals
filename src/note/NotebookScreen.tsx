@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import { flushSync } from 'react-dom'
-import { RoomPanel } from '../room/RoomPanel'
+import { Presence, RoomPanel } from '../room/RoomPanel'
 import type { Session, Status } from '../room/session'
 import { loadNotebook, saveNotebook } from '../storage/db'
 import { ask, toast } from '../ui/feedback'
@@ -904,8 +904,10 @@ export function NotebookScreen({ onBack, onShare, room }: { onBack: () => void; 
         {room && status && !status.gone && (status.error || locked) && (
           <p role="status" className="absolute inset-x-0 top-2 mx-auto w-fit rounded-full bg-neutral-900 px-3 py-1 text-sm text-white">
             {status.error || (status.online ? 'The host locked writing' : 'Connecting…')}
+            {!status.online && <button className="ml-3 font-semibold underline" onClick={room.reconnect}>Retry now</button>}
           </p>
         )}
+        {room && status && !status.gone && <Presence status={status} onOpen={() => setPanel(true)} />}
         {room && status && panel && !status.gone && <RoomPanel session={room} status={status} onClose={() => setPanel(false)} />}
         {status?.gone && (
           <div role="alert" className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/50 text-white">

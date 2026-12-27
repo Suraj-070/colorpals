@@ -1,4 +1,5 @@
 import { io } from 'socket.io-client'
+import { toast } from '../ui/feedback'
 import type { Point, Stroke } from '../drawing/types'
 import type { Ink } from '../note/ink'
 import type { PaperStyle } from '../note/paper'
@@ -61,14 +62,23 @@ export interface Status {
   gone: string // why we are out of the room for good
 }
 
-const server = () => io(import.meta.env.VITE_SERVER_URL ?? '/')
+const server = () => io(import.meta.env.VITE_SERVER_URL ?? '/', { reconnectionDelayMax: 2000 })
+const hostKey = (room: string) => `colorpals.host.${room}`
 
 export function createRoom(pageId: string, picture?: Picture) {
   const socket = server()
   return new Promise<string>((resolve, reject) => {
-    socket.timeout(30000).emit('create', { pageId, picture, key: userKey() }, (failed: Error | null, reply?: { room?: string; error?: string }) => {
+    const key = userKey()
+    socket.timeout(30000).emit('create', { pageId, picture, key }, (failed: Error | null, reply?: { room?: string; error?: string }) => {
       socket.disconnect()
-      if (reply?.room) resolve(reply.room)
+      if (reply?.room) {
+        try {
+          localStorage.setItem(hostKey(reply.room), key) // still the host after closing the app
+        } catch {
+          // private mode: host until this tab closes
+        }
+        resolve(reply.room)
+      }
       else reject(new Error(reply?.error ?? 'Cannot reach the room server.'))
     })
   })
@@ -88,7 +98,14 @@ function userKey() {
 
 export function createSession(room: string, name: string) {
   const socket = server()
-  const key = userKey()
+  let key = userKey()
+  try {
+    key = localStorage.getItem(hostKey(room)) ?? key
+  } catch {
+    // private mode: the tab's own key
+  }
+  // Writing the server has not confirmed yet: sent again after a reconnect.
+  const unsent = new Map<number, Ink>()
   let handlers: RoomHandlers | null = null
   let notes: NoteHandlers | null = null
   let joined = false
@@ -96,21 +113,49 @@ export function createSession(room: string, name: string) {
   let listener = (_: Status) => {}
   const update = (change: Partial<Status>) => listener((status = { ...status, ...change }))
 
+  type Joined = { userId: string; strokes: Stroke[]; host: boolean; locked: boolean; paper?: PaperStyle; error?: string }
+  const reconnect = () => {
+    if (status.gone) return
+    joined = false
+    update({ online: false })
+    socket.disconnect().connect() // at once, without waiting for the next retry
+  }
+  let tries = 0
   const join = () => {
     if (!(handlers || notes) || !socket.connected) return
-    socket.emit('join', { room, name, key }, (reply: { userId: string; strokes: Stroke[]; host: boolean; locked: boolean; paper?: PaperStyle; error?: string }) => {
+    const attempt = ++tries
+    socket.timeout(20000).emit('join', { room, name, key }, (failed: Error | null, reply?: Joined) => {
+      if (attempt !== tries) return // a newer join is on its way
+      // No answer means the line is dead, even if it still looks open.
+      if (failed || !reply) return void (socket.connected && reconnect())
       if (reply.error) return update({ gone: reply.error })
       joined = true
       update({ online: true, error: '', me: reply.userId, host: reply.host, locked: reply.locked })
       handlers?.reset(reply.strokes, reply.userId)
-      notes?.reset(reply.strokes as unknown as Ink[], reply.userId, reply.paper)
+      if (!notes) return
+      const inks = reply.strokes as unknown as Ink[]
+      for (const ink of inks) unsent.delete(ink.id)
+      const waiting = [...unsent.values()]
+      notes.reset([...inks, ...waiting.map((ink) => ({ ...ink, userId: reply.userId }))], reply.userId, reply.paper)
+      for (const ink of waiting) socket.emit('ink', ink)
     })
   }
   socket.on('connect', join) // also after every reconnect
-  socket.on('disconnect', () => {
+  socket.on('disconnect', (reason) => {
     joined = false
     update({ online: false })
+    // Socket.IO does not retry by itself when the server hung up.
+    if (reason === 'io server disconnect') setTimeout(() => !status.gone && socket.connect(), 1000)
   })
+  // Phones pause the connection while another app is open, such as when sending the invite.
+  const wake = () => {
+    if (document.visibilityState !== 'visible' || status.gone) return
+    if (socket.connected) join() // checks the line and fetches anything missed
+    else reconnect()
+  }
+  document.addEventListener('visibilitychange', wake)
+  window.addEventListener('online', wake)
+  window.addEventListener('pageshow', wake)
   socket.on('members', (people: Person[]) => update({ people }))
   socket.on('locked', (locked: boolean) => update({ locked }))
   socket.on('gone', (gone: string) => update({ gone }))
@@ -120,8 +165,15 @@ export function createSession(room: string, name: string) {
     handlers?.live(message)
     notes?.live(message)
   })
-  socket.on('ink', (ink: Ink) => notes?.add(ink))
-  socket.on('unink', (id: number) => notes?.remove(id))
+  socket.on('ink', (ink: Ink) => {
+    unsent.delete(ink.id)
+    notes?.add(ink)
+  })
+  socket.on('unink', (id: number) => {
+    unsent.delete(id)
+    notes?.remove(id)
+  })
+  socket.on('notice', (text: string) => toast(text))
   socket.on('paper', (paper: PaperStyle) => notes?.paper(paper))
   socket.on('left', (userId: string) => {
     handlers?.left(userId)
@@ -152,8 +204,16 @@ export function createSession(room: string, name: string) {
       notes = next
       join()
     },
-    addInk: (ink: Ink) => send('ink', ink),
-    removeInk: (id: number) => send('unink', { id }),
+    id: room,
+    reconnect,
+    addInk: (ink: Ink) => {
+      unsent.set(ink.id, ink)
+      send('ink', ink)
+    },
+    removeInk: (id: number) => {
+      unsent.delete(id)
+      send('unink', { id })
+    },
     setPaper: (paper: PaperStyle) => send('paper', { paper }),
     liveInk: (message: InkLive) => send('live', message),
     watch: (fn: (status: Status) => void) => {
@@ -166,7 +226,12 @@ export function createSession(room: string, name: string) {
     kick: (userId: string) => send('kick', { userId }),
     end: () => send('end'),
     live: (message: LiveMessage) => send('live', message),
-    close: () => void socket.disconnect(),
+    close: () => {
+      document.removeEventListener('visibilitychange', wake)
+      window.removeEventListener('online', wake)
+      window.removeEventListener('pageshow', wake)
+      socket.disconnect()
+    },
   }
 }
 
