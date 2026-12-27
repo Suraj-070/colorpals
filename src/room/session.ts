@@ -65,11 +65,11 @@ export interface Status {
 const server = () => io(import.meta.env.VITE_SERVER_URL ?? '/', { reconnectionDelayMax: 2000 })
 const hostKey = (room: string) => `colorpals.host.${room}`
 
-export function createRoom(pageId: string, picture?: Picture) {
+export function createRoom(pageId: string, picture?: Picture, art?: { paint?: ArrayBuffer; strokes: Stroke[] }) {
   const socket = server()
   return new Promise<string>((resolve, reject) => {
     const key = userKey()
-    socket.timeout(30000).emit('create', { pageId, picture, key }, (failed: Error | null, reply?: { room?: string; error?: string }) => {
+    socket.timeout(30000).emit('create', { pageId, picture, art, key }, (failed: Error | null, reply?: { room?: string; error?: string }) => {
       socket.disconnect()
       if (reply?.room) {
         try {
@@ -186,9 +186,9 @@ export function createSession(room: string, name: string) {
 
   return {
     peek: () =>
-      new Promise<{ pageId: string; picture?: Picture }>((resolve, reject) => {
-        socket.timeout(30000).emit('peek', { room }, (failed: Error | null, reply?: { pageId?: string; picture?: Picture; error?: string }) => {
-          if (reply?.pageId) resolve({ pageId: reply.pageId, picture: reply.picture })
+      new Promise<{ pageId: string; picture?: Picture; paint?: ArrayBuffer }>((resolve, reject) => {
+        socket.timeout(30000).emit('peek', { room }, (failed: Error | null, reply?: { pageId?: string; picture?: Picture; paint?: ArrayBuffer; error?: string }) => {
+          if (reply?.pageId) resolve({ pageId: reply.pageId, picture: reply.picture, paint: reply.paint })
           else reject(new Error(reply?.error ?? 'Cannot reach the room server.'))
         })
       }),

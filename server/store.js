@@ -2,7 +2,7 @@ import { MongoClient } from 'mongodb'
 
 /** Rooms on disk, so they survive a restart. Does nothing without MONGODB_URI. */
 export async function openStore(uri, lifeOf, images) {
-  const idle = { load: async () => [], save() {}, addStroke() {}, removeStroke() {}, erase() {}, close: async () => {} }
+  const idle = { load: async () => [], save() {}, savePaint() {}, addStroke() {}, removeStroke() {}, erase() {}, close: async () => {} }
   if (!uri) {
     console.log('No MONGODB_URI: rooms are kept in memory only')
     return idle
@@ -40,6 +40,7 @@ export async function openStore(uri, lifeOf, images) {
       return Promise.all(
         found.map(async (room) => ({
           ...room,
+          paint: room.paint?.buffer, // stored as binary
           strokes: (await strokes.find({ room: room._id }).sort({ 'stroke.order': 1 }).toArray()).map((d) => d.stroke),
         })),
       )
@@ -48,6 +49,9 @@ export async function openStore(uri, lifeOf, images) {
       // `stored` points at the photo in R2; the image itself never goes in here.
       const fields = { pageId, hostId, locked, paper: paper ?? null, banned: [...banned], picture: stored ?? null, touched: new Date() }
       later(() => rooms.updateOne({ _id: id }, { $set: fields }, { upsert: true }))
+    },
+    savePaint(id, paint) {
+      later(() => rooms.updateOne({ _id: id }, { $set: { paint } }, { upsert: true }))
     },
     addStroke(id, stroke) {
       later(async () => {

@@ -4,7 +4,7 @@ import { NotebookScreen } from './note/NotebookScreen'
 import { findPage, pagesVersion, watchPages, type Sheet } from './pages/pages'
 import { RoomScreen } from './room/RoomScreen'
 import { createRoom } from './room/session'
-import { loadPhoto } from './storage/db'
+import { loadArtwork, loadPhoto } from './storage/db'
 import { ask, Feedback, Spinner, toast } from './ui/feedback'
 import { Library } from './ui/Library'
 import { Profile } from './ui/Profile'
@@ -104,8 +104,18 @@ function Screens() {
           height: saved.height,
         }
       }
+      // What is already painted comes along.
+      const saved = await loadArtwork(id).catch(() => undefined)
+      let art
+      if (saved) {
+        const cleared = saved.strokes.map((s) => s.tool).lastIndexOf('clear')
+        art = {
+          paint: cleared < 0 ? await saved.base?.arrayBuffer() : undefined,
+          strokes: saved.strokes.slice(cleared + 1),
+        }
+      }
       setSharing(true)
-      goTo(await createRoom(id, picture))
+      goTo(await createRoom(id, picture, art))
     } catch (error) {
       toast((error as Error).message)
     } finally {

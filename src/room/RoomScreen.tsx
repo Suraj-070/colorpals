@@ -39,7 +39,7 @@ export function RoomScreen({ roomId, mode, onLeave, onMode }: Props) {
     setSession(next)
     setError('')
     try {
-      const { pageId, picture } = await next.peek()
+      const { pageId, picture, paint } = await next.peek()
       if (!picture && !findPage(pageId)) await refreshPages() // perhaps added just now
       const blob = (data: ArrayBuffer | undefined, type: string) => data && new Blob([data], { type })
       const page: Sheet | undefined = picture
@@ -54,7 +54,7 @@ export function RoomScreen({ roomId, mode, onLeave, onMode }: Props) {
       } catch {
         // private mode: ask again after a refresh
       }
-      setJoined({ session: next, page })
+      setJoined({ session: next, page: { ...page, paint: blob(paint, 'image/png') } })
     } catch (failure) {
       next.close()
       setSession(undefined)

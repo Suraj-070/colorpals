@@ -18,6 +18,7 @@ const MAX_PEOPLE = 6
 const MAX_ROOMS = 500
 const MAX_STROKES = 5000
 const UNDO_WINDOW = 150 // must match ROOM_UNDO_LIMIT in the engine
+const MAX_CARRIED = 30 // must match UNDO_LIMIT in the engine
 const MAX_PICTURE = 8 * 1024 * 1024 // one room's photo and line art
 const MAX_ALL_PICTURES = 200 * 1024 * 1024 // until they move to R2
 const EXPIRE_MS = 24 * 60 * 60 * 1000
@@ -110,7 +111,7 @@ app.use('/api', accounts)
 const http = createServer(app)
 const io = new Server(http, {
   cors: { origin: process.env.CLIENT_ORIGIN || false },
-  maxHttpBufferSize: MAX_PICTURE + 1024 * 1024,
+  maxHttpBufferSize: 2 * MAX_PICTURE + 1024 * 1024, // a photo and the paint on it
 })
 
 const text = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '')
@@ -184,24 +185,35 @@ io.on('connection', (socket) => {
     })
   const current = () => rooms.get(socket.data.room)
 
-  on('create', async ({ pageId, picture: upload, key }, ack) => {
+  on('create', async ({ pageId, picture: upload, art, key }, ack) => {
     const picture = upload && cleanPicture(upload)
     if (upload && !picture) return ack({ error: 'That photo is too large to share.' })
-    const used = [...rooms.values()].reduce((sum, r) => sum + bytes(r.picture), 0)
-    if (rooms.size >= MAX_ROOMS || used + bytes(picture) > MAX_ALL_PICTURES)
+    const paint = Buffer.isBuffer(art?.paint) && art.paint.length <= MAX_PICTURE ? art.paint : undefined
+    if (art?.paint && !paint) return ack({ error: 'That painting is too large to share.' })
+    const used = [...rooms.values()].reduce((sum, r) => sum + bytes(r.picture) + (r.paint?.length ?? 0), 0)
+    if (rooms.size >= MAX_ROOMS || used + bytes(picture) + (paint?.length ?? 0) > MAX_ALL_PICTURES)
       return ack({ error: 'The server is full. Try again later.' })
     const id = newCode()
-    rooms.set(id, { pageId: text(pageId, 40), picture, strokes: [], order: 0, hostId: hash(key), locked: false, banned: new Set() })
+    const hostId = hash(key)
+    // The host's own painting so far, so the room does not start blank.
+    const strokes = (Array.isArray(art?.strokes) ? art.strokes.slice(-MAX_CARRIED) : []).map((s) => clean(s, hostId)).filter(Boolean)
+    strokes.forEach((s, i) => (s.order = i + 1))
+    rooms.set(id, { pageId: text(pageId, 40), picture, paint, strokes, order: strokes.length, hostId, locked: false, banned: new Set() })
     expire(id)
     if (picture && images)
       rooms.get(id).stored = await images.put(id, picture).catch((error) => console.warn('Saving a photo failed:', error.message))
     persist(id)
+    const room = rooms.get(id)
+    if (savable(room)) {
+      for (const stroke of room.strokes) store.addStroke(id, stroke)
+      if (paint) store.savePaint(id, paint)
+    }
     ack({ room: id })
   })
 
   on('peek', ({ room }, ack) => {
     const { room: found, error } = lookUp(socket, room)
-    ack(found ? { pageId: found.pageId, picture: found.picture } : { error })
+    ack(found ? { pageId: found.pageId, picture: found.picture, paint: found.paint } : { error })
   })
 
   on('join', ({ room, name, key }, ack) => {

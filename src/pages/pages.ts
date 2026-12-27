@@ -14,6 +14,7 @@ export interface Sheet {
   photo?: Blob
   outline?: Blob // line art made from a photo
   image?: string // a generated line drawing, black on white
+  paint?: Blob // painted before a room was opened, under the room's strokes
 }
 
 export interface Page extends Sheet {

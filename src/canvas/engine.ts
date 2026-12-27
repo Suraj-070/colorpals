@@ -65,6 +65,7 @@ export function createEngine(
   const undone: Stroke[] = []
   const base = offscreen(PAGE_W * RES, PAGE_H * RES) // strokes too old to undo
   let baked = 0 // how many strokes are in base
+  let seed: ImageBitmap | null = null // brought into the room by its host
   let active: { pointerId: number; pointerType: string; stroke: Stroke } | null = null
   let regions: Regions | null = null
   let mask: { label: number; canvas: HTMLCanvasElement } | null = null
@@ -96,6 +97,7 @@ export function createEngine(
     const art = room ? undefined : await loadArtwork(page.id).catch(() => undefined)
     const image = art?.base ? await createImageBitmap(art.base) : null
     const picture = page.photo ? await createImageBitmap(page.photo) : null
+    seed = room && page.paint ? await createImageBitmap(page.paint).catch(() => null) : null
     if (destroyed) return
     photo = picture
     regions = e.data // painting stays blocked until saved work is back
@@ -367,6 +369,7 @@ export function createEngine(
     strokes.length = 0
     baked = 0
     clear(base)
+    if (seed) base.drawImage(seed, 0, 0)
     clear(bitmap)
     others.clear()
     for (const stroke of list) add(localise(stroke))
