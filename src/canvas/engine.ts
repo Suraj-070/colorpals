@@ -7,6 +7,7 @@ import type { LiveMessage, Session } from '../room/session'
 import { LINE, PAGE_H as SHEET_H, PAGE_W as SHEET_W, type Sheet } from '../pages/pages'
 import { loadArtwork, saveArtwork } from '../storage/db'
 import { snapShape } from '../drawing/snap'
+import { smudge } from '../drawing/smudge'
 import { paperPattern, type Texture } from '../drawing/texture'
 
 const RES = 2 // paint bitmap pixels per page pixel
@@ -26,6 +27,8 @@ export interface Options {
   angle?: number
   mirror?: number // Pro: copies of each stroke around the centre
   snap?: boolean // Pro: hold still to straighten a line or circle
+  back?: boolean // Pro: paint on the layer behind
+  rotate?: boolean // Pro: two fingers also turn the page
   locked?: boolean // the room host stopped painting; zoom and pan still work
 }
 
@@ -51,7 +54,7 @@ export function createEngine(
   const room = shared?.session
   const othersCtx = shared?.canvas.getContext('2d')
   const ghost = offscreen(1, 1) // one other person's stroke at a time, screen size
-  const others = new Map<string, { name: string; stroke: Stroke | null; cursor?: [number, number] }>()
+  const others = new Map<string, { name: string; stroke: Stroke | null; cursor?: [number, number]; view?: [number, number, number] }>()
   const pending = new Set<string>() // my strokes the server has not ordered yet
   let me = 'local'
   let sent = { at: 0, points: 0 }
@@ -69,19 +72,24 @@ export function createEngine(
   const undone: Stroke[] = []
   const base = offscreen(PAGE_W * RES, PAGE_H * RES) // strokes too old to undo
   let baked = 0 // how many strokes are in base
-  let changed = false // painted on since this screen opened
+  // The layer behind, made the first time something needs it.
+  let backLayer: { bitmap: CanvasRenderingContext2D; base: CanvasRenderingContext2D } | null = null
+  const behind = () => (backLayer ??= { bitmap: offscreen(PAGE_W * RES, PAGE_H * RES), base: offscreen(PAGE_W * RES, PAGE_H * RES) })
+  let based = false // older paint came back from storage
   let seed: ImageBitmap | null = null // brought into the room by its host
+  let seedBack: ImageBitmap | null = null
   let active: { pointerId: number; pointerType: string; stroke: Stroke } | null = null
   let regions: Regions | null = null
   let mask: { label: number; canvas: HTMLCanvasElement } | null = null
   let picking: { pointerId: number; x: number; y: number } | null = null
 
   // screen = page * scale + (x, y)
-  const view = { scale: 1, x: 0, y: 0 }
+  const view = { scale: 1, x: 0, y: 0, angle: 0 }
   let fit = 1
   let dpr = 1
   const touches = new Map<number, { x: number; y: number }>()
-  let pinch: { x: number; y: number; dist: number } | null = null
+  let pinch: { x: number; y: number; dist: number; angle: number } | null = null
+  let twist = { from: 0, total: 0 }
   let locked = false // after a pinch, no drawing until every finger lifts
   let frame = 0
   let viewFrame = 0
@@ -103,6 +111,8 @@ export function createEngine(
     const image = art?.base ? await createImageBitmap(art.base) : null
     const picture = page.photo ? await createImageBitmap(page.photo) : null
     seed = room && page.paint ? await createImageBitmap(page.paint).catch(() => null) : null
+    seedBack = room && page.paintBack ? await createImageBitmap(page.paintBack).catch(() => null) : null
+    const behindImage = art?.back ? await createImageBitmap(art.back) : null
     if (destroyed) return
     photo = picture
     regions = e.data // painting stays blocked until saved work is back
@@ -112,8 +122,14 @@ export function createEngine(
     if (image) base.drawImage(image, 0, 0)
     bitmap.drawImage(base.canvas, 0, 0)
     baseBlob = art.base
+    based = !!image || !!behindImage
+    if (behindImage) {
+      behind().base.drawImage(behindImage, 0, 0)
+      behind().bitmap.drawImage(behindImage, 0, 0)
+      backBlob = art.back
+    }
     for (const stroke of art.strokes) {
-      paintStroke(bitmap, stroke)
+      paintStroke(stroke.back ? behind().bitmap : bitmap, stroke)
       strokes.push(stroke)
     }
     renderView()
@@ -185,11 +201,24 @@ export function createEngine(
 
   const applyView = (ctx: CanvasRenderingContext2D) => {
     const k = dpr * view.scale
-    ctx.setTransform(k, 0, 0, k, dpr * view.x, dpr * view.y)
+    const [cos, sin] = [Math.cos(view.angle) * k, Math.sin(view.angle) * k]
+    ctx.setTransform(cos, sin, -sin, cos, dpr * view.x, dpr * view.y)
   }
+
+  /** A vector turned by `angle` and scaled. */
+  const turn = (x: number, y: number, angle: number, k = 1) => [(x * Math.cos(angle) - y * Math.sin(angle)) * k, (x * Math.sin(angle) + y * Math.cos(angle)) * k]
+  const toScreen = (x: number, y: number) => {
+    const [sx, sy] = turn(x, y, view.angle, view.scale)
+    return [sx + view.x, sy + view.y]
+  }
+  const toPage = (x: number, y: number) => turn(x - view.x, y - view.y, -view.angle, 1 / view.scale)
 
   const paintStroke = (target: CanvasRenderingContext2D, stroke: Stroke) => {
     if (stroke.tool === 'clear') return clear(target)
+    if (stroke.tool === 'smudge') {
+      const label = stroke.regionClip
+      return smudge(target, stroke, stroke.points, RES, label ? { canvas: regionMask(label), x: regions!.boxes[label][0], y: regions!.boxes[label][1] } : undefined)
+    }
     clear(scratch)
     scratch.setTransform(RES, 0, 0, RES, 0, 0)
     scratch.globalAlpha = 1
@@ -225,8 +254,18 @@ export function createEngine(
   const bake = () => {
     const limit = room ? ROOM_UNDO_LIMIT : UNDO_LIMIT
     while (strokes.length - baked > limit && !pending.has(strokes[baked].id)) {
-      paintStroke(base, strokes[baked++])
-      baseBlob = undefined // needs encoding again
+      const stroke = strokes[baked++]
+      if (stroke.tool === 'clear') {
+        clear(base)
+        if (backLayer) clear(backLayer.base)
+        baseBlob = backBlob = undefined
+      } else if (stroke.back) {
+        paintStroke(behind().base, stroke)
+        backBlob = undefined // needs encoding again
+      } else {
+        paintStroke(base, stroke)
+        baseBlob = undefined
+      }
     }
   }
 
@@ -237,24 +276,51 @@ export function createEngine(
     bitmap.globalAlpha = 1
     bitmap.globalCompositeOperation = 'source-over'
     bitmap.drawImage(base.canvas, 0, 0)
-    for (let i = baked; i < strokes.length; i++) paintStroke(bitmap, strokes[i])
+    if (backLayer) {
+      clear(backLayer.bitmap)
+      backLayer.bitmap.drawImage(backLayer.base.canvas, 0, 0)
+    }
+    for (let i = baked; i < strokes.length; i++) draw(strokes[i])
     renderView()
   }
 
+  // Onto whichever layer the stroke belongs to.
+  const draw = (stroke: Stroke) => {
+    if (stroke.tool === 'clear') {
+      clear(bitmap)
+      if (backLayer) clear(backLayer.bitmap)
+    } else paintStroke(stroke.back ? behind().bitmap : bitmap, stroke)
+  }
+
+  let onPainted: (() => void) | undefined
+  /** A small copy of the picture as it is now. */
+  const snapshot = () => {
+    const k = 540 / Math.max(PAGE_W, PAGE_H)
+    const out = offscreen(Math.round(PAGE_W * k), Math.round(PAGE_H * k))
+    out.scale(k, k)
+    out.fillStyle = '#fff'
+    out.fillRect(0, 0, PAGE_W, PAGE_H)
+    if (photo) out.drawImage(photo, 0, 0, PAGE_W, PAGE_H)
+    compose(out)
+    drawLines(out)
+    return new Promise<Blob | null>((resolve) => out.canvas.toBlob(resolve, 'image/jpeg', 0.8))
+  }
+
   const add = (stroke: Stroke, fresh = false) => {
-    if (fresh) changed = true
-    paintStroke(bitmap, stroke)
+    draw(stroke)
     if (stroke.tool === 'clear') wet.clear()
-    else {
+    else if (!stroke.back && stroke.tool !== 'smudge') {
       wet.cover(scratch.canvas)
       if (fresh) wet.start(stroke, scratch.canvas)
     }
     strokes.push(stroke)
     bake()
+    onPainted?.()
   }
 
   // Undefined means base changed since it was last encoded.
   let baseBlob: Blob | null | undefined = null
+  let backBlob: Blob | null | undefined = null
   let saving = Promise.resolve()
   const save = () => {
     if (room) return // the server holds room paintings
@@ -264,12 +330,17 @@ export function createEngine(
       baseBlob !== undefined
         ? Promise.resolve(baseBlob)
         : new Promise<Blob | null>((resolve) => base.canvas.toBlob(resolve))
+    const encodedBack =
+      backBlob !== undefined
+        ? Promise.resolve(backBlob)
+        : new Promise<Blob | null>((resolve) => behind().base.canvas.toBlob(resolve))
     const at = baked
     saving = saving
       .then(async () => {
         const blob = await encoded
-        if (at === baked) baseBlob = blob
-        await saveArtwork(page.id, { base: blob, strokes: recent })
+        const back = await encodedBack
+        if (at === baked) [baseBlob, backBlob] = [blob, back]
+        await saveArtwork(page.id, { base: blob, back, strokes: recent })
       })
       .catch((error) => console.warn('Autosave failed', error))
   }
@@ -319,7 +390,7 @@ export function createEngine(
   const renderLive = () => {
     frame = 0
     clear(liveCtx)
-    if (!active) return
+    if (!active || active.stroke.tool === 'smudge') return
     applyView(liveCtx)
     liveCtx.globalAlpha = 1 // opacity is on the canvas, so the preview matches the result
     preview(liveCtx, active.stroke)
@@ -333,7 +404,7 @@ export function createEngine(
     if (stroke.regionClip) clip(ctx, stroke.regionClip)
     if (stroke.tool === 'shade' || stroke.tool === 'light') {
       ctx.globalCompositeOperation = 'destination-in'
-      ctx.drawImage(bitmap.canvas, 0, 0, PAGE_W, PAGE_H)
+      ctx.drawImage((stroke.back ? behind().bitmap : bitmap).canvas, 0, 0, PAGE_W, PAGE_H)
       ctx.globalCompositeOperation = 'source-over'
     }
     // Over a photo, erasing previews the photo itself instead of white.
@@ -348,7 +419,7 @@ export function createEngine(
     if (!othersCtx) return
     clear(othersCtx)
     for (const { name, stroke, cursor } of others.values()) {
-      if (stroke && stroke.tool !== 'fill' && stroke.tool !== 'gradient') {
+      if (stroke && stroke.tool !== 'fill' && stroke.tool !== 'gradient' && stroke.tool !== 'smudge') {
         clear(ghost)
         applyView(ghost)
         ghost.globalAlpha = 1
@@ -358,8 +429,7 @@ export function createEngine(
         othersCtx.drawImage(ghost.canvas, 0, 0)
       }
       if (!cursor) continue
-      const x = cursor[0] * view.scale + view.x
-      const y = cursor[1] * view.scale + view.y
+      const [x, y] = toScreen(cursor[0], cursor[1])
       othersCtx.setTransform(dpr, 0, 0, dpr, 0, 0)
       othersCtx.globalAlpha = 1
       othersCtx.fillStyle = '#111'
@@ -387,7 +457,10 @@ export function createEngine(
     baked = 0
     clear(base)
     if (seed) base.drawImage(seed, 0, 0)
+    if (backLayer) clear(backLayer.base)
+    if (seedBack) behind().base.drawImage(seedBack, 0, 0)
     clear(bitmap)
+    if (backLayer) clear(backLayer.bitmap)
     others.clear()
     for (const stroke of list) add(localise(stroke))
     for (const stroke of unsent) {
@@ -427,10 +500,14 @@ export function createEngine(
     report()
   }
 
-  const onLive = ({ userId, name, stroke, from, points, cursor, cancel }: LiveMessage & { userId: string; name: string }) => {
+  const onLive = ({ userId, name, stroke, from, points, cursor, view: seen, cancel }: LiveMessage & { userId: string; name: string }) => {
     const them = others.get(userId) ?? { name, stroke: null }
     others.set(userId, them)
     if (cursor) them.cursor = cursor
+    if (seen) {
+      them.view = seen
+      if (userId === following) goTo(seen)
+    }
     if (cancel) them.stroke = null
     else if (stroke && points?.length) {
       if (from === 0) them.stroke = localise({ ...stroke, userId, points: [...points] })
@@ -467,9 +544,27 @@ export function createEngine(
     paintCtx.fillStyle = '#fff'
     paintCtx.fillRect(0, 0, PAGE_W, PAGE_H)
     if (photo) paintCtx.drawImage(photo, 0, 0, PAGE_W, PAGE_H)
-    paintCtx.drawImage(bitmap.canvas, 0, 0, PAGE_W, PAGE_H)
+    compose(paintCtx)
     wet.draw(paintCtx)
     texture(paintCtx)
+  }
+
+  /** Both layers, the back one first. While smudging, its trial copy stands in. */
+  const compose = (ctx: CanvasRenderingContext2D) => {
+    const trial = smearing?.stroke.back ? 'back' : smearing ? 'front' : null
+    if (trial === 'back') ctx.drawImage(smearing!.copy.canvas, 0, 0, PAGE_W, PAGE_H)
+    else if (backLayer) ctx.drawImage(backLayer.bitmap.canvas, 0, 0, PAGE_W, PAGE_H)
+    ctx.drawImage((trial === 'front' ? smearing!.copy : bitmap).canvas, 0, 0, PAGE_W, PAGE_H)
+  }
+  // A smudge changes paint that is there, so it is tried out on a copy while the finger moves.
+  let smearing: { stroke: Stroke; copy: CanvasRenderingContext2D; done: number } | null = null
+  const smear = () => {
+    if (!smearing) return
+    const { stroke, copy, done } = smearing
+    const label = stroke.regionClip
+    smudge(copy, stroke, stroke.points.slice(Math.max(0, done - 1)), RES, label ? { canvas: regionMask(label), x: regions!.boxes[label][0], y: regions!.boxes[label][1] } : undefined)
+    smearing.done = stroke.points.length
+    scheduleView()
   }
 
   let grain: Texture = 'white'
@@ -505,21 +600,68 @@ export function createEngine(
 
   const setView = (scale: number, x: number, y: number) => {
     const { width, height } = paint.getBoundingClientRect()
+    // The box around the page as it is turned.
+    const corners = [[0, 0], [PAGE_W, 0], [0, PAGE_H], [PAGE_W, PAGE_H]].map(([px, py]) => turn(px, py, view.angle, scale))
     // Centre the page when it is smaller than the screen, otherwise keep the screen covered.
-    const bound = (pos: number, screen: number, size: number) =>
-      size <= screen ? (screen - size) / 2 : Math.min(0, Math.max(screen - size, pos))
+    const bound = (pos: number, screen: number, values: number[]) => {
+      const low = Math.min(...values)
+      const size = Math.max(...values) - low
+      const at = size <= screen ? (screen - size) / 2 : Math.min(0, Math.max(screen - size, pos + low))
+      return at - low
+    }
     view.scale = scale
-    view.x = bound(x, width, PAGE_W * scale)
-    view.y = bound(y, height, PAGE_H * scale)
+    view.x = bound(x, width, corners.map((c) => c[0]))
+    view.y = bound(y, height, corners.map((c) => c[1]))
     scheduleView()
+    shareView()
   }
 
-  /** Zoom around `from`, moving that spot to `to`. */
-  const zoom = (factor: number, from: { x: number; y: number }, to = from) => {
+  /** Zoom (and turn) around `from`, moving that spot to `to`. */
+  const zoom = (factor: number, from: { x: number; y: number }, to = from, angle = view.angle) => {
     const scale = Math.min(fit * 6, Math.max(fit, view.scale * factor))
-    const k = scale / view.scale
-    setView(scale, to.x - (from.x - view.x) * k, to.y - (from.y - view.y) * k)
+    const [dx, dy] = turn(from.x - view.x, from.y - view.y, angle - view.angle, scale / view.scale)
+    view.angle = angle
+    setView(scale, to.x - dx, to.y - dy)
   }
+
+  // Following: others are told which spot is in the middle of my screen, and how close.
+  let following: string | null = null
+  let viewTimer = 0
+  let applying = false
+  const myView = (): [number, number, number] => {
+    const { width, height } = paint.getBoundingClientRect()
+    const [x, y] = toPage(width / 2, height / 2)
+    return [x, y, view.scale / fit]
+  }
+  const shareView = () => {
+    if (!room || applying || viewTimer) return
+    viewTimer = window.setTimeout(() => {
+      viewTimer = 0
+      room.live({ view: myView() })
+    }, 80)
+  }
+  const goTo = ([x, y, close]: [number, number, number]) => {
+    const { width, height } = paint.getBoundingClientRect()
+    const scale = Math.min(fit * 6, Math.max(fit, fit * close))
+    const [sx, sy] = turn(x, y, view.angle, scale)
+    applying = true
+    setView(scale, width / 2 - sx, height / 2 - sy)
+    applying = false
+  }
+  const follow = (userId: string | null) => {
+    following = userId
+    const theirs = userId ? others.get(userId)?.view : undefined
+    if (theirs) goTo(theirs)
+  }
+  const straighten = () => zoom(1, { x: paint.clientWidth / 2, y: paint.clientHeight / 2 }, undefined, 0)
+  const turnPage = () => zoom(1, { x: paint.clientWidth / 2, y: paint.clientHeight / 2 }, undefined, view.angle + Math.PI / 12)
+  // Moving the page yourself stops following.
+  const lead = () => {
+    if (!following) return
+    following = null
+    onUnfollow?.()
+  }
+  let onUnfollow: (() => void) | undefined
 
   const resize = () => {
     const { width, height } = paint.getBoundingClientRect()
@@ -541,17 +683,21 @@ export function createEngine(
   const toPoint = (e: PointerEvent): Point => {
     const p = local(e)
     const tilt = Math.min(1, Math.max(Math.abs(e.tiltX), Math.abs(e.tiltY)) / 75)
-    return [(p.x - view.x) / view.scale, (p.y - view.y) / view.scale, e.pressure || 0.5, e.timeStamp, tilt]
+    const [x, y] = toPage(p.x, p.y)
+    return [x, y, e.pressure || 0.5, e.timeStamp, tilt]
   }
 
   const pinchState = () => {
     const [a, b] = [...touches.values()]
-    return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, dist: Math.hypot(a.x - b.x, a.y - b.y) || 1 }
+    return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, dist: Math.hypot(a.x - b.x, a.y - b.y) || 1, angle: Math.atan2(b.y - a.y, b.x - a.x) }
   }
 
   // Most solid pixel nearby (grain leaves holes), as it looks on the paper or photo.
   const sample = (x: number, y: number) => {
-    const { data } = bitmap.getImageData(Math.max(0, x * RES - 4), Math.max(0, y * RES - 4), 9, 9)
+    const both = offscreen(9, 9)
+    const [left, top] = [Math.max(0, x * RES - 4), Math.max(0, y * RES - 4)]
+    for (const layer of [backLayer?.bitmap, bitmap]) if (layer) both.drawImage(layer.canvas, left, top, 9, 9, 0, 0, 9, 9)
+    const { data } = both.getImageData(0, 0, 9, 9)
     let best = 0
     for (let i = 4; i < data.length; i += 4) if (data[i + 3] > data[best + 3]) best = i
     const a = data[best + 3] / 255
@@ -576,7 +722,7 @@ export function createEngine(
       x,
       y,
       timer: window.setTimeout(() => {
-        if (!active || ['eraser', 'sticker', 'fill', 'gradient'].includes(active.stroke.tool)) return
+        if (!active || ['eraser', 'sticker', 'fill', 'gradient', 'smudge'].includes(active.stroke.tool)) return
         const tidy = snapShape(active.stroke.points)
         if (!tidy) return
         active.stroke.points = tidy
@@ -594,6 +740,10 @@ export function createEngine(
     if (active) room?.live({ cancel: true })
     picking = null
     active = null
+    if (smearing) {
+      smearing = null
+      scheduleView()
+    }
     clear(liveCtx)
   }
 
@@ -613,6 +763,7 @@ export function createEngine(
         discard()
         locked = true
         pinch = pinchState()
+        twist = { from: view.angle, total: 0 }
       }
       if (locked || touches.size > 1) return
     } else {
@@ -624,7 +775,7 @@ export function createEngine(
     const point = toPoint(e)
     const [x, y] = [Math.floor(point[0]), Math.floor(point[1])]
     if (!regions || x < 0 || y < 0 || x >= PAGE_W || y >= PAGE_H) return
-    const { tool, variant, color, color2, shape, angle, size, opacity, smoothing, inside, mirror } = options.current
+    const { tool, variant, color, color2, shape, angle, size, opacity, smoothing, inside, mirror, back } = options.current
     const fills = tool === 'fill' || tool === 'gradient'
     if (tool === 'eyedropper') {
       picking = { pointerId: e.pointerId, x, y } // picked on lift, so a pinch picks nothing
@@ -632,7 +783,7 @@ export function createEngine(
     }
     const label = regions.labels[y * PAGE_W + x]
     // Mirrored copies land in other shapes, so they are not kept inside one.
-    const mirrored = !!mirror && mirror > 1 && !fills && tool !== 'sticker'
+    const mirrored = !!mirror && mirror > 1 && !fills && tool !== 'sticker' && tool !== 'smudge'
     if (!label && tool !== 'sticker' && !mirrored && (inside || fills)) return
     active = {
       pointerId: e.pointerId,
@@ -645,6 +796,7 @@ export function createEngine(
         size,
         opacity: tool === 'eraser' ? 1 : tool === 'marker' ? opacity * 0.85 : tool === 'watercolor' ? opacity * 0.6 : opacity,
         ...(variant && { variant }),
+        ...(back && { back: true }),
         ...(tool === 'gradient' && { color2 }),
         ...((tool === 'sticker' || tool === 'pattern') && { shape }),
         ...(tool === 'sticker' && { angle }),
@@ -656,6 +808,11 @@ export function createEngine(
         ...(mirrored && { mirror: [mirror, PAGE_W / 2, PAGE_H / 2] as [number, number, number] }),
         order: null,
       },
+    }
+    if (tool === 'smudge') {
+      const copy = offscreen(PAGE_W * RES, PAGE_H * RES)
+      copy.drawImage((back ? behind().bitmap : bitmap).canvas, 0, 0)
+      smearing = { stroke: active.stroke, copy, done: 0 }
     }
     live.style.mixBlendMode = tool === 'marker' || tool === 'watercolor' ? 'multiply' : 'normal'
     live.style.opacity = String(active.stroke.opacity)
@@ -670,7 +827,18 @@ export function createEngine(
     if (touches.has(e.pointerId)) touches.set(e.pointerId, local(e))
     if (pinch && touches.size >= 2) {
       const next = pinchState()
-      zoom(next.dist / pinch.dist, pinch, next)
+      lead()
+      let angle = view.angle
+      if (options.current.rotate) {
+        twist.total += Math.atan2(Math.sin(next.angle - pinch.angle), Math.cos(next.angle - pinch.angle))
+        // A small wobble while zooming does not turn the page; near upright it clicks into place.
+        if (Math.abs(twist.total) > 0.2) {
+          angle = twist.from + twist.total
+          const square = Math.round(angle / (Math.PI / 2)) * (Math.PI / 2)
+          if (Math.abs(angle - square) < 0.12) angle = square
+        }
+      }
+      zoom(next.dist / pinch.dist, pinch, next, angle)
       pinch = next
       return
     }
@@ -689,7 +857,8 @@ export function createEngine(
     const [x, y] = toPoint(e)
     hold(x, y)
     share([x, y])
-    schedule()
+    if (active.stroke.tool === 'smudge') smear()
+    else schedule()
   }
 
   const release = (e: PointerEvent) => {
@@ -705,6 +874,7 @@ export function createEngine(
       picking = null
     }
     if (e.pointerId !== active?.pointerId) return
+    smearing = null
     commit(active.stroke)
     active = null // finished, not cancelled
     discard()
@@ -720,6 +890,7 @@ export function createEngine(
   const wheel = (e: WheelEvent) => {
     e.preventDefault()
     if (active) return
+    lead()
     if (e.ctrlKey || e.metaKey) zoom(Math.exp(-e.deltaY * 0.01), local(e))
     else setView(view.scale, view.x - e.deltaX, view.y - e.deltaY)
   }
@@ -750,6 +921,7 @@ export function createEngine(
     events.abort()
     observer.disconnect()
     worker.terminate()
+    clearTimeout(viewTimer)
     cancelAnimationFrame(frame)
     cancelAnimationFrame(viewFrame)
   }
@@ -761,16 +933,20 @@ export function createEngine(
     out.fillStyle = '#fff'
     out.fillRect(0, 0, PAGE_W, PAGE_H)
     if (photo) out.drawImage(photo, 0, 0, PAGE_W, PAGE_H)
-    out.drawImage(bitmap.canvas, 0, 0, PAGE_W, PAGE_H)
+    compose(out)
     texture(out)
     drawLines(out)
     return new Promise<Blob | null>((resolve) => out.canvas.toBlob(resolve, 'image/png'))
   }
 
-  // True once there is new paint to keep; joining a painted room counts.
-  const worthKeeping = () => !!regions && strokes[strokes.length - 1]?.tool !== 'clear' && (changed || (!!room && (strokes.length > 0 || !!seed)))
+  // Is there anything on the page to call finished?
+  const hasPaint = () => !!regions && strokes[strokes.length - 1]?.tool !== 'clear' && (strokes.length > 0 || based || !!seed || !!seedBack)
 
-  return { undo, redo, clear: clearPage, exportPNG, worthKeeping, setPaper, destroy, zoomLevel: () => view.scale }
+  return { undo, redo, clear: clearPage, exportPNG, hasPaint, setPaper, destroy, snapshot, follow, straighten, turnPage,
+    watch: (painted: () => void, unfollowed: () => void) => {
+      onPainted = painted
+      onUnfollow = unfollowed
+    }, zoomLevel: () => view.scale }
 }
 
 export type Engine = ReturnType<typeof createEngine>

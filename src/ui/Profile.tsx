@@ -1,6 +1,8 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { savedAccount, watchAccount } from '../account/api'
 import { PAGES } from '../pages/pages'
-import { deleteArtwork, deletePhoto, loadNotebook, loadPhoto, savedPages, savedPhotos } from '../storage/db'
+import { deleteArtwork, deletePhoto, loadNotebook, loadPhoto, savedPages, savedPhotos, type Work } from '../storage/db'
+import { isFinished } from '../storage/works'
 import { AccountButton } from './AccountButton'
 import { Avatar } from './Avatar'
 import { ask, Spinner, toast } from './feedback'
@@ -15,9 +17,11 @@ interface Photo {
 
 /** Your account and everything saved on this device, in one place. */
 export function Profile({ onBack, onOpen }: { onBack: () => void; onOpen: (id: string) => void }) {
+  const account = useSyncExternalStore(watchAccount, () => savedAccount()?.id ?? '')
   const [pages, setPages] = useState<string[]>()
   const [photos, setPhotos] = useState<Photo[]>([])
   const [notes, setNotes] = useState(0)
+  const [works, setWorks] = useState<Work[]>([])
 
   useEffect(() => {
     let urls: string[] = []
@@ -42,7 +46,8 @@ export function Profile({ onBack, onOpen }: { onBack: () => void; onOpen: (id: s
     }
   }, [])
 
-  const paintings = PAGES.filter((p) => pages?.includes(p.id))
+  const done = new Set(works.filter(isFinished).map((w) => w.pageId))
+  const paintings = PAGES.filter((p) => pages?.includes(p.id) && !done.has(p.id))
 
   const remove = async (id: string, photo: boolean) => {
     const question = photo ? 'Delete this photo and its painting? This cannot be undone.' : 'Delete this painting? This cannot be undone.'
@@ -90,7 +95,7 @@ export function Profile({ onBack, onOpen }: { onBack: () => void; onOpen: (id: s
           <Avatar className="h-14 w-14 text-xl" />
           <div className="min-w-0 flex-1">
             <h2 className="font-semibold">Account</h2>
-            <p className="text-sm text-neutral-500">Your pictures are saved on this device only.</p>
+            <p className="text-sm text-neutral-500">{account ? 'Your gallery is saved to this account.' : 'Sign in to keep your gallery in the cloud.'}</p>
           </div>
           <div className="shrink-0">
             <AccountButton />
@@ -101,8 +106,8 @@ export function Profile({ onBack, onOpen }: { onBack: () => void; onOpen: (id: s
           <Spinner label="Loading your work…" />
         ) : (
           <>
-            <Gallery />
-            {section('My paintings', 'Pages you colour show up here.', paintings.map((p) => tile(p.id, p.title, false, <Art page={p} className="h-full w-full" />)))}
+            <Gallery onOpen={onOpen} onLoad={setWorks} />
+            {section('In progress', 'Unfinished pages show up here.', paintings.map((p) => tile(p.id, p.title, false, <Art page={p} className="h-full w-full" />)))}
             {section('My photos', 'Photos you turn into pages show up here.', photos.map((p, i) => tile(p.id, `Photo ${photos.length - i}`, true, <img src={p.url} alt="" className="h-full w-full object-cover" />)))}
             <section className="space-y-3">
               <h2 className="text-lg font-semibold">Notebook</h2>

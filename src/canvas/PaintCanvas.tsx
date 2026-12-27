@@ -18,6 +18,8 @@ import { ToolDrawer, toolsFor } from '../ui/ToolDrawer'
 import { ToolExtras } from '../ui/ToolExtras'
 import { createEngine, type Engine, type Options } from './engine'
 import { artistName, keepWork, newWork } from '../storage/works'
+import { loadFrames, saveFrames } from '../storage/db'
+import { Replay } from '../ui/Replay'
 
 function useStored(key: string) {
   const [value, setValue] = useState<string[]>(() => {
@@ -87,7 +89,7 @@ export function PaintCanvas({ page, mode, onBack, onMode, room, onShare }: Props
   const [second, setSecond] = useState(false) // which gradient colour the palette sets
   const [sizes, setSizes] = useState(() => {
     const k = page.paths.length || page.image ? 1 : 0.5 // photos have finer detail than drawn pages
-    return { brush: 36 * k, crayon: 44 * k, marker: 40 * k, pencil: 14 * k, eraser: 48 * k, fill: 0, eyedropper: 0, glitter: 44 * k, neon: 16 * k, airbrush: 90 * k, watercolor: 60 * k, pattern: 40 * k, gradient: 0, sticker: 140 * k, shade: 70 * k, light: 60 * k, metallic: 30 * k, holo: 40 * k }
+    return { brush: 36 * k, crayon: 44 * k, marker: 40 * k, pencil: 14 * k, eraser: 48 * k, fill: 0, eyedropper: 0, glitter: 44 * k, neon: 16 * k, airbrush: 90 * k, watercolor: 60 * k, pattern: 40 * k, gradient: 0, sticker: 140 * k, shade: 70 * k, light: 60 * k, metallic: 30 * k, holo: 40 * k, smudge: 56 * k }
   })
   const lastTool = useRef<Options['tool']>('crayon')
   const [history, setHistory] = useState({ undo: false, redo: false })
@@ -123,6 +125,10 @@ export function PaintCanvas({ page, mode, onBack, onMode, room, onShare }: Props
     return VERSIONS[name].slice(1).find((v) => v.id === picked[name])?.id // the first one is the normal tool
   }
   const [mirror, setMirror] = useState(0)
+  const [back, setBack] = useState(false) // Pro: painting on the layer behind
+  const [followed, setFollowed] = useState<string>() // userId
+  const [replay, setReplay] = useState<Blob[]>()
+  const frames = useRef<Blob[]>([])
   const [paper, setPaper] = useState<Texture>(() => {
     try {
       const saved = localStorage.getItem('colorpals.paper')
@@ -142,7 +148,7 @@ export function PaintCanvas({ page, mode, onBack, onMode, room, onShare }: Props
     }
   }
   const optionsRef = useRef<Options>({ ...options, size: sizes[options.tool] })
-  optionsRef.current = { ...options, variant: variantOf(tool), tool, size: sizes[tool], opacity: easy ? 1 : options.opacity, smoothing: easy ? 0.5 : options.smoothing, inside: easy || options.inside, mirror: pro ? mirror : 0, snap: pro, locked }
+  optionsRef.current = { ...options, variant: variantOf(tool), tool, size: sizes[tool], opacity: easy ? 1 : options.opacity, smoothing: easy ? 0.5 : options.smoothing, inside: easy || options.inside, mirror: pro ? mirror : 0, snap: pro, rotate: pro, back: pro && back, locked }
 
   const [ready, setReady] = useState(false)
   const [preview, setPreview] = useState<number>() // on-screen brush width, while the size is changing
@@ -165,22 +171,27 @@ export function PaintCanvas({ page, mode, onBack, onMode, room, onShare }: Props
       setReady(true)
       showTip()
     })
-    // Keeps the picture in the profile gallery when you leave, or switch away from the app.
-    const keep = () => {
-      const made = engine.current!
-      if (!made.worthKeeping()) return
-      const names = room && { id: room.id, me: company.current.me || artistName(), others: [...company.current.others.values()] }
-      made
-        .exportPNG()
-        .then((picture) => picture && keepWork(picture, page.id, names))
-        .catch((error) => console.warn('Could not add to the gallery', error))
+    // Snapshots for the replay: at most one each second or so, thinned when there are many.
+    const made = engine.current
+    frames.current = []
+    let timer = 0
+    let gone = false
+    const before = room ? Promise.resolve(undefined) : loadFrames(page.id).catch(() => undefined)
+    before.then((saved) => (frames.current = [...(saved ?? []), ...frames.current]))
+    const capture = async () => {
+      timer = 0
+      const frame = await made.snapshot()
+      if (!frame || gone) return
+      let list = [...frames.current, frame]
+      if (list.length > 120) list = list.filter((_, i) => i % 2 === 0 || i === list.length - 1)
+      frames.current = list
+      if (!room) saveFrames(page.id, list).catch(() => {})
     }
-    const hidden = () => document.visibilityState === 'hidden' && keep()
-    document.addEventListener('visibilitychange', hidden)
+    made.watch(() => (timer ||= window.setTimeout(capture, 900)), () => setFollowed(undefined))
     return () => {
-      document.removeEventListener('visibilitychange', hidden)
-      keep()
-      engine.current!.destroy()
+      gone = true
+      clearTimeout(timer)
+      made.destroy()
     }
   }, [page, setRecent, room])
 
@@ -206,11 +217,27 @@ export function PaintCanvas({ page, mode, onBack, onMode, room, onShare }: Props
 
   const clearPage = async () => {
     if (!(await ask('Clear the whole page? You can undo this.', 'Clear'))) return
-    // What was there stays in the gallery; new paint starts a new entry.
-    const picture = engine.current?.worthKeeping() && (await engine.current.exportPNG())
-    if (picture) await keepWork(picture, page.id).catch(() => {})
+    // The next painting on this page is a new one; a finished one stays in the gallery.
     newWork(page.id)
+    frames.current = []
+    saveFrames(page.id, []).catch(() => {})
     engine.current?.clear()
+  }
+
+  // Only finished pictures go to the gallery.
+  const finish = async () => {
+    const made = engine.current
+    if (!made?.hasPaint()) return toast('Paint something first.')
+    try {
+      const picture = await made.exportPNG()
+      if (!picture) throw new Error('No picture')
+      const names = room && { id: room.id, me: company.current.me || artistName(), others: [...company.current.others.values()] }
+      const last = await made.snapshot()
+      await keepWork(picture, page.id, names, last ? [...frames.current, last] : frames.current)
+      toast('Finished! Added to your gallery.')
+    } catch {
+      toast('Could not add it to your gallery.')
+    }
   }
 
   // Ctrl/Cmd + Z undoes, with Shift (or Ctrl + Y) redoes.
@@ -231,6 +258,13 @@ export function PaintCanvas({ page, mode, onBack, onMode, room, onShare }: Props
   const icon = easy ? 'h-6 w-6' : 'h-5 w-5'
   const more = [
     ...(pro ? [{ label: `Paper: ${TEXTURES[paper]}`, icon: <Icon name="lines" />, onClick: nextPaper }] : []),
+    { label: 'Time-lapse replay', icon: <Icon name="redo" />, onClick: () => (frames.current.length > 1 ? setReplay([...frames.current]) : toast('Paint a few strokes first.')) },
+    ...(pro
+      ? [
+          { label: 'Turn page', icon: <Icon name="redo" />, onClick: () => engine.current?.turnPage() },
+          { label: 'Straighten page', icon: <Icon name="undo" />, onClick: () => engine.current?.straighten() },
+        ]
+      : []),
     ...(!room ? [{ label: 'Clear page', icon: <Icon name="clear" />, onClick: clearPage }] : []),
     ...(!room && onShare ? [{ label: 'Paint together', icon: <Icon name="share" />, onClick: onShare }] : []),
   ]
@@ -249,6 +283,10 @@ export function PaintCanvas({ page, mode, onBack, onMode, room, onShare }: Props
           <button className={button} title="Undo (Ctrl + Z)" disabled={!history.undo || locked} onClick={() => engine.current?.undo()}>{item('undo', 'Undo')}</button>
           <button className={button} title="Redo (Ctrl + Y)" disabled={!history.redo || locked} onClick={() => engine.current?.redo()}>{item('redo', 'Redo')}</button>
           <button className={button} title="Save picture" disabled={!ready} onClick={exportPicture}>{item('save', 'Save')}</button>
+          <button className={`${button} !bg-emerald-600 text-white`} title="Finished: add to your gallery" disabled={!ready} onClick={finish}>
+            <span aria-hidden="true" className="text-base">✓</span>
+            Done
+          </button>
           {room && (
             <button className={button} title="Room" onClick={() => setPanel((open) => !open)}>
               {item('share', `Room ${status?.people.length ?? 0}`)}
@@ -265,6 +303,12 @@ export function PaintCanvas({ page, mode, onBack, onMode, room, onShare }: Props
             <button className={`${button} ${mirror ? '!bg-neutral-900 text-white' : ''}`} title="Mirror painting" aria-pressed={!!mirror} onClick={() => setMirror(mirror === 0 ? 4 : mirror === 8 ? 0 : mirror + 2)}>
               <span aria-hidden="true" className="text-base">❋</span>
               {mirror ? `Mirror ${mirror}` : 'Mirror'}
+            </button>
+          )}
+          {pro && (
+            <button className={`${button} ${back ? '!bg-neutral-900 text-white' : ''}`} title="Which layer you paint on" aria-pressed={back} onClick={() => { setBack(!back); toast(back ? 'Painting on the front layer' : 'Painting behind your other paint') }}>
+              <span aria-hidden="true" className="text-base">▤</span>
+              {back ? 'Behind' : 'Front'}
             </button>
           )}
           {!easy && (
@@ -327,7 +371,31 @@ export function PaintCanvas({ page, mode, onBack, onMode, room, onShare }: Props
         )}
         {room && status && !status.gone && <Presence status={status} onOpen={() => setPanel(true)} />}
         {room && !status?.gone && <Reactions session={room} />}
-        {room && status && panel && !status.gone && <RoomPanel session={room} status={status} onClose={() => setPanel(false)} />}
+        {room && status && panel && !status.gone && (
+          <RoomPanel
+            session={room}
+            status={status}
+            onClose={() => setPanel(false)}
+            followed={followed}
+            onFollow={(userId) => {
+              setFollowed(userId)
+              engine.current?.follow(userId ?? null)
+              if (userId) setPanel(false)
+            }}
+          />
+        )}
+        {followed && status && !status.gone && (
+          <button
+            className="absolute bottom-2 left-2 rounded-full bg-neutral-900 px-3 py-2 text-sm text-white shadow"
+            onClick={() => {
+              setFollowed(undefined)
+              engine.current?.follow(null)
+            }}
+          >
+            Following {status.people.find((p) => p.userId === followed)?.name ?? 'friend'} · Stop
+          </button>
+        )}
+        {replay && <Replay frames={replay} onClose={() => setReplay(undefined)} />}
         {status?.gone && (
           <div role="alert" className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/50 text-white">
             <p className="px-6 text-center">{status.gone}</p>

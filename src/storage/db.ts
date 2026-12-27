@@ -4,6 +4,7 @@ import type { Stroke } from '../drawing/types'
 
 export interface Artwork {
   base: Blob | null // paint too old to undo
+  back?: Blob | null // the same, for the layer behind
   strokes: Stroke[] // replayed on top, still undoable
 }
 
@@ -17,9 +18,9 @@ export interface Photo {
 let db: Promise<IDBDatabase> | null = null
 function open() {
   db ??= new Promise((resolve, reject) => {
-    const request = indexedDB.open('colorpals', 3)
+    const request = indexedDB.open('colorpals', 4)
     request.onupgradeneeded = () => {
-      for (const name of ['art', 'photos', 'works'])
+      for (const name of ['art', 'photos', 'works', 'frames'])
         if (!request.result.objectStoreNames.contains(name)) request.result.createObjectStore(name)
     }
     request.onsuccess = () => resolve(request.result)
@@ -62,10 +63,17 @@ export interface Work {
   id: string
   at: number
   title: string
+  pageId?: string
   image: Blob
   by: string
   with: string[] // others in the room, if painted together
+  owner?: string // the account it has been synced to
+  frames?: Blob[] // time-lapse, kept on this device only
 }
 export const saveWork = (work: Work) => run('readwrite', (s) => s.put(work, work.id), 'works')
 export const loadWorks = () => run<Work[]>('readonly', (s) => s.getAll() as IDBRequest<Work[]>, 'works')
 export const deleteWork = (id: string) => run('readwrite', (s) => s.delete(id), 'works')
+
+// Small snapshots of a painting as it grew, for the replay.
+export const loadFrames = (page: string) => run<Blob[] | undefined>('readonly', (s) => s.get(page), 'frames')
+export const saveFrames = (page: string, frames: Blob[]) => run('readwrite', (s) => s.put(frames, page), 'frames')

@@ -6,6 +6,8 @@ interface Props {
   session: Session
   status: Status
   onClose: () => void
+  followed?: string
+  onFollow?: (userId: string | undefined) => void // paintings only
 }
 
 const COLORS = ['#e11d48', '#ea580c', '#059669', '#0284c7', '#7c3aed', '#c026d3']
@@ -42,7 +44,7 @@ export function Presence({ status, onOpen }: { status: Status; onOpen: () => voi
 }
 
 /** The code and link to invite with, and who is here; the host also gets the controls. */
-export function RoomPanel({ session, status, onClose }: Props) {
+export function RoomPanel({ session, status, onClose, followed, onFollow }: Props) {
   const url = `${window.location.origin}/?room=${session.id}`
   const short = session.id.length === 6
   const copy = async (text: string, done: string) => {
@@ -87,6 +89,11 @@ export function RoomPanel({ session, status, onClose }: Props) {
               {person.userId === status.me && ' (you)'}
               {person.host && ' · host'}
             </span>
+            {onFollow && person.userId !== status.me && (
+              <button className="font-medium text-sky-700" onClick={() => onFollow(followed === person.userId ? undefined : person.userId)}>
+                {followed === person.userId ? 'Stop' : 'Follow'}
+              </button>
+            )}
             {status.host && person.userId !== status.me && (
               <button className="text-red-600" onClick={async () => (await ask(`Remove ${person.name}?`, 'Remove')) && session.kick(person.userId)}>
                 Remove

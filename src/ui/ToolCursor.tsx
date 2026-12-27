@@ -22,6 +22,7 @@ const TIPS: Record<Options['tool'], [x: number, y: number, turn?: number]> = {
   light: [12, 12],
   metallic: [4, 16],
   holo: [3, 18],
+  smudge: [11, 4],
 }
 const SIZE = 34
 

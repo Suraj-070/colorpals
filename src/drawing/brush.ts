@@ -17,7 +17,7 @@ export function drawStroke(ctx: CanvasRenderingContext2D, stroke: Stroke, comple
     }
     return
   }
-  if (stroke.tool === 'fill' || stroke.tool === 'gradient' || drawEffect(ctx, stroke) || drawVersion(ctx, stroke, complete)) return
+  if (stroke.tool === 'fill' || stroke.tool === 'gradient' || stroke.tool === 'smudge' || drawEffect(ctx, stroke) || drawVersion(ctx, stroke, complete)) return
   if (stroke.tool === 'crayon' || stroke.tool === 'pencil') return drawGrain(ctx, stroke, stroke.tool)
   const marker = stroke.tool === 'marker' || stroke.tool === 'eraser' // even width, no taper
   const outline = getStroke(stroke.points.map(([x, y, pressure]) => [x, y, pressure]), {

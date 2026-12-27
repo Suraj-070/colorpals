@@ -21,6 +21,7 @@ function memory() {
   const users = new Map()
   const sessions = new Map()
   const pages = new Map()
+  const works = new Map() // "user id" -> picture
   const signOutAll = (id) => {
     for (const [key, s] of sessions) if (s.user === id) sessions.delete(key)
   }
@@ -33,9 +34,14 @@ function memory() {
     savePage: async (id, fields, image) => void pages.set(id, { ...pages.get(id), ...fields, ...(image && { image, version: Date.now() }) }),
     removePage: async (id) => void pages.delete(id),
     findUser: async (id) => users.get(id),
+    listWorks: async (user) => [...works.values()].filter((w) => w.user === user).map(({ image, ...w }) => w),
+    getWork: async (user, id) => works.get(`${user} ${id}`),
+    saveWork: async (user, work) => void works.set(`${user} ${work.id}`, { ...work, user }),
+    removeWork: async (user, id) => void works.delete(`${user} ${id}`),
     addUser: async (user) => !users.has(user._id) && !!users.set(user._id, user),
     removeUser: async (id) => {
       users.delete(id)
+      for (const [key, w] of works) if (w.user === id) works.delete(key)
       for (const [key, s] of sessions) if (s.user === id) sessions.delete(key)
     },
     linkGoogle: async (id, googleSub) => {
@@ -57,6 +63,8 @@ async function mongo(uri) {
   const sessions = db.collection('sessions')
   await sessions.createIndex({ expires: 1 }, { expireAfterSeconds: 0 }) // MongoDB deletes old ones
   const pages = db.collection('pages')
+  const works = db.collection('works')
+  await works.createIndex({ user: 1 })
   return {
     listUsers: async (q) => {
       const filter = q ? { _id: { $regex: q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') } } : {}
@@ -70,12 +78,20 @@ async function mongo(uri) {
       void (await pages.updateOne({ _id: id }, { $set: { ...fields, ...(image && { image, version: Date.now() }) } }, { upsert: true })),
     removePage: async (id) => void (await pages.deleteOne({ _id: id })),
     findUser: (id) => users.findOne({ _id: id }),
+    listWorks: async (user) => (await works.find({ user }, { projection: { image: 0, _id: 0 } }).toArray()),
+    getWork: async (user, id) => {
+      const work = await works.findOne({ _id: `${user} ${id}` }, { projection: { _id: 0 } })
+      return work && { ...work, image: work.image.buffer }
+    },
+    saveWork: async (user, work) => void (await works.replaceOne({ _id: `${user} ${work.id}` }, { ...work, user }, { upsert: true })),
+    removeWork: async (user, id) => void (await works.deleteOne({ _id: `${user} ${id}` })),
     addUser: (user) => users.insertOne(user).then(() => true, (error) => {
       if (error.code === 11000) return false // taken
       throw error
     }),
     removeUser: async (id) => {
       await sessions.deleteMany({ user: id })
+      await works.deleteMany({ user: id })
       await users.deleteOne({ _id: id })
     },
     linkGoogle: async (id, googleSub) => {
@@ -127,13 +143,55 @@ export async function openAccounts(env) {
     if (env.CLIENT_ORIGIN) {
       res.set('Access-Control-Allow-Origin', env.CLIENT_ORIGIN)
       res.set('Access-Control-Allow-Headers', 'Content-Type, Authorization')
-      res.set('Access-Control-Allow-Methods', 'GET, POST, DELETE')
+      res.set('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE')
     }
     if (req.method === 'OPTIONS') return res.sendStatus(204)
     if (unavailable) return res.status(503).json({ error: 'Accounts are unavailable right now.' })
     next()
   })
+  // The cloud gallery. Before the small body limit below: it carries pictures.
+  const MAX_WORKS = 100
+  const owner = async (req, res) => {
+    const found = await session(req)
+    if (!found) res.status(401).json({ error: 'Please sign in again.' })
+    return found?.user
+  }
+  const short = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '')
+  router.get('/works', async (req, res) => {
+    const user = await owner(req, res)
+    if (user) res.json((await db.listWorks(user)).map(({ user: _, ...work }) => work))
+  })
+  router.get('/works/image', async (req, res) => {
+    const user = await owner(req, res)
+    if (!user) return
+    const work = await db.getWork(user, short(req.query.id, 100))
+    if (!work) return res.status(404).json({ error: 'That picture is gone.' })
+    res.json({ image: work.image.toString('base64') })
+  })
+  router.put('/works', express.json({ limit: '1mb' }), async (req, res) => {
+    const user = await owner(req, res)
+    if (!user) return
+    const body = req.body ?? {}
+    const image = Buffer.from(short(body.image, 900000), 'base64')
+    if (!short(body.id, 100) || !Number.isFinite(body.at) || image[0] !== 0xff || image[1] !== 0xd8)
+      return res.status(400).json({ error: 'That picture could not be saved.' })
+    const have = await db.listWorks(user)
+    if (have.length >= MAX_WORKS && !have.some((w) => w.id === body.id))
+      return res.status(400).json({ error: `Your cloud gallery is full (${MAX_WORKS} pictures).` })
+    await db.saveWork(user, {
+      id: short(body.id, 100), at: body.at, title: short(body.title, 60), pageId: short(body.pageId, 40), by: short(body.by, 40),
+      with: Array.isArray(body.with) ? body.with.slice(0, 20).map((n) => short(n, 16)) : [], image,
+    })
+    res.json({})
+  })
+
   router.use(express.json({ limit: '8kb' }))
+  router.delete('/works', async (req, res) => {
+    const user = await owner(req, res)
+    if (!user) return
+    await db.removeWork(user, short(req.body?.id, 100))
+    res.json({})
+  })
 
   const read = (body) => ({
     id: typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '',

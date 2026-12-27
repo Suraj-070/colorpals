@@ -20,7 +20,7 @@ interface Wet {
   shift: number // turns point times into this screen's clock
 }
 
-const isWet = (s: Stroke) => (s.tool === 'brush' || s.tool === 'watercolor') && !s.mirror
+const isWet = (s: Stroke) => (s.tool === 'brush' || s.tool === 'watercolor') && !s.mirror && !s.back
 
 function canvas(w: number, h: number) {
   const el = document.createElement('canvas')

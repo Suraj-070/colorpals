@@ -1,6 +1,9 @@
-import { useEffect, useState } from 'react'
-import { deleteWork, loadWorks, type Work } from '../storage/db'
+import { useEffect, useState, useSyncExternalStore } from 'react'
+import { savedAccount, watchAccount } from '../account/api'
+import type { Work } from '../storage/db'
+import { myWorks, removeWork, syncWorks } from '../storage/works'
 import { Avatar } from './Avatar'
+import { Replay } from './Replay'
 import { ask, toast } from './feedback'
 
 type Post = Work & { url: string }
@@ -8,28 +11,34 @@ const day = (at: number) => new Date(at).toLocaleDateString(undefined, { day: 'n
 const credit = (post: Work) => `by ${post.by}${post.with.length ? ` with ${post.with.join(', ')}` : ''}`
 
 /** Your finished pictures as a grid of squares; tap one to see its details. */
-export function Gallery() {
+export function Gallery({ onOpen, onLoad }: { onOpen: (id: string) => void; onLoad: (works: Work[]) => void }) {
   const [posts, setPosts] = useState<Post[]>([])
   const [open, setOpen] = useState<Post>()
+  const [replay, setReplay] = useState<Blob[]>()
+
+  const [round, setRound] = useState(0) // reload after syncing or signing in
+  const account = useSyncExternalStore(watchAccount, () => savedAccount()?.id ?? '')
+
+  useEffect(() => {
+    syncWorks().then(() => setRound((n) => n + 1), () => account && toast('Could not sync your gallery. Showing this device.'))
+  }, [account])
 
   useEffect(() => {
     let urls: string[] = []
     let stale = false
-    // A moment's wait, so the painting just left has been saved.
-    const timer = setTimeout(() => {
-      loadWorks().then((works) => {
-        if (stale) return
-        const list = works.sort((a, b) => b.at - a.at).map((w) => ({ ...w, url: URL.createObjectURL(w.image) }))
-        urls = list.map((p) => p.url)
-        setPosts(list)
-      }, () => toast('Could not read your gallery.'))
-    }, 300)
+    myWorks().then((works) => {
+      if (stale) return
+      const list = works.sort((a, b) => b.at - a.at).map((w) => ({ ...w, url: URL.createObjectURL(w.image) }))
+      urls = list.map((p) => p.url)
+      setPosts(list)
+      setOpen(undefined)
+      onLoad(works)
+    }, () => toast('Could not read your gallery.'))
     return () => {
       stale = true
-      clearTimeout(timer)
       urls.forEach((url) => URL.revokeObjectURL(url))
     }
-  }, [])
+  }, [round, account])
 
   const share = async (post: Post) => {
     const file = new File([post.image], `colorpals-${post.title}.jpg`, { type: 'image/jpeg' })
@@ -48,8 +57,14 @@ export function Gallery() {
 
   const remove = async (post: Post) => {
     if (!(await ask('Delete this from your gallery?', 'Delete'))) return
-    await deleteWork(post.id)
-    setPosts((list) => list.filter((p) => p.id !== post.id))
+    try {
+      await removeWork(post)
+    } catch {
+      return toast('Could not delete. Check your connection.')
+    }
+    const rest = posts.filter((p) => p.id !== post.id)
+    setPosts(rest)
+    onLoad(rest)
     setOpen(undefined)
   }
 
@@ -57,6 +72,7 @@ export function Gallery() {
   return (
     <section className="space-y-3">
       <h2 className="text-lg font-semibold">Gallery · {posts.length}</h2>
+      <p className="text-xs text-neutral-500">{account ? 'Synced to your account.' : 'On this device only. Sign in to see it everywhere.'}</p>
       {posts.length ? (
         <div className="grid grid-cols-3 gap-0.5 overflow-hidden rounded-2xl sm:gap-1">
           {posts.map((post) => (
@@ -67,8 +83,9 @@ export function Gallery() {
           ))}
         </div>
       ) : (
-        <p className="rounded-3xl bg-white p-5 text-sm text-neutral-500">Colour a page and it appears here when you leave it.</p>
+        <p className="rounded-3xl bg-white p-5 text-sm text-neutral-500">Finish a painting and tap ✓ Done to show it here.</p>
       )}
+      {replay && <Replay frames={replay} onClose={() => setReplay(undefined)} />}
       {open && (
         <div role="dialog" aria-modal="true" aria-label={open.title} className="fixed inset-0 z-30 flex items-center justify-center bg-black/70 p-3" onClick={() => setOpen(undefined)}>
           <article className="flex max-h-full w-full max-w-md flex-col overflow-hidden rounded-3xl bg-white" onClick={(e) => e.stopPropagation()}>
@@ -88,6 +105,12 @@ export function Gallery() {
               </p>
               <div className="flex gap-2">
                 <button className={`${button} flex-1 !bg-neutral-900 text-white`} onClick={() => share(open)}>Share or download</button>
+                {open.frames && open.frames.length > 1 && (
+                  <button className={button} onClick={() => setReplay(open.frames)}>Replay</button>
+                )}
+                {open.pageId && !open.id.startsWith('room:') && (
+                  <button className={button} onClick={() => onOpen(open.pageId!)}>Paint</button>
+                )}
                 <button className={`${button} text-red-600`} onClick={() => remove(open)}>Delete</button>
               </div>
             </div>

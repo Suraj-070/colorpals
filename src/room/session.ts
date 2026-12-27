@@ -17,6 +17,7 @@ export interface LiveMessage {
   from?: number // index of the first point sent
   points?: Point[]
   cursor?: [number, number]
+  view?: [x: number, y: number, zoom: number] // for friends who follow
   cancel?: boolean
 }
 
@@ -65,7 +66,7 @@ export interface Status {
 const server = () => io(import.meta.env.VITE_SERVER_URL ?? '/', { reconnectionDelayMax: 2000 })
 const hostKey = (room: string) => `colorpals.host.${room}`
 
-export function createRoom(pageId: string, picture?: Picture, art?: { paint?: ArrayBuffer; strokes: Stroke[] }) {
+export function createRoom(pageId: string, picture?: Picture, art?: { paint?: ArrayBuffer; back?: ArrayBuffer; strokes: Stroke[] }) {
   const socket = server()
   return new Promise<string>((resolve, reject) => {
     const key = userKey()
@@ -193,9 +194,9 @@ export function createSession(room: string, name: string) {
 
   return {
     peek: () =>
-      new Promise<{ pageId: string; picture?: Picture; paint?: ArrayBuffer }>((resolve, reject) => {
-        socket.timeout(30000).emit('peek', { room }, (failed: Error | null, reply?: { pageId?: string; picture?: Picture; paint?: ArrayBuffer; error?: string }) => {
-          if (reply?.pageId) resolve({ pageId: reply.pageId, picture: reply.picture, paint: reply.paint })
+      new Promise<{ pageId: string; picture?: Picture; paint?: ArrayBuffer; back?: ArrayBuffer }>((resolve, reject) => {
+        socket.timeout(30000).emit('peek', { room }, (failed: Error | null, reply?: { pageId?: string; picture?: Picture; paint?: ArrayBuffer; back?: ArrayBuffer; error?: string }) => {
+          if (reply?.pageId) resolve({ pageId: reply.pageId, picture: reply.picture, paint: reply.paint, back: reply.back })
           else reject(new Error(reply?.error ?? 'Cannot reach the room server.'))
         })
       }),

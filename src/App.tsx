@@ -111,6 +111,7 @@ function Screens() {
         const cleared = saved.strokes.map((s) => s.tool).lastIndexOf('clear')
         art = {
           paint: cleared < 0 ? await saved.base?.arrayBuffer() : undefined,
+          back: cleared < 0 ? await saved.back?.arrayBuffer() : undefined,
           strokes: saved.strokes.slice(cleared + 1),
         }
       }

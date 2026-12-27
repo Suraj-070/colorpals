@@ -108,6 +108,12 @@ export const art = (c: string): Record<Options['tool'], ReactNode> => ({
       <path d="M9 18a3 3 0 0 1 6 0" stroke="#0ea5e9" strokeWidth="2.5" />
     </>
   ),
+  smudge: (
+    <>
+      <path d="M9 21c-3-2-4-6-2-8l2 1V5a2 2 0 0 1 4 0v6l4 1a2 2 0 0 1 2 2c0 4-2 7-5 7z" />
+      <path d="M3 6c2-2 4-2 6 0" stroke={c} strokeWidth="3" />
+    </>
+  ),
   sticker: (
     <>
       <path d="M4 4h16v10l-6 6H4z" />
@@ -126,9 +132,9 @@ export const art = (c: string): Record<Options['tool'], ReactNode> => ({
 
 const EASY: Options['tool'][] = ['brush', 'crayon', 'marker', 'fill', 'eraser', 'glitter', 'sticker']
 const ARTIST: Options['tool'][] = ['brush', 'crayon', 'marker', 'pencil', 'fill', 'eraser', 'eyedropper', 'glitter', 'neon', 'airbrush', 'watercolor', 'pattern', 'gradient']
-const PRO: Options['tool'][] = [...ARTIST.slice(0, 4), 'shade', 'light', 'metallic', 'holo', ...ARTIST.slice(4)]
+const PRO: Options['tool'][] = [...ARTIST.slice(0, 4), 'shade', 'light', 'metallic', 'holo', 'smudge', ...ARTIST.slice(4)]
 export const toolsFor = (easy: boolean, pro = false) => (easy ? EASY : pro ? PRO : ARTIST)
-const NAMES: Record<Options['tool'], string> = { brush: 'Brush', crayon: 'Crayon', marker: 'Marker', pencil: 'Pencil', fill: 'Fill', eraser: 'Eraser', eyedropper: 'Picker', glitter: 'Glitter', neon: 'Neon', airbrush: 'Spray', watercolor: 'Water', pattern: 'Pattern', gradient: 'Blend', sticker: 'Sticker', shade: 'Shadow', light: 'Light', metallic: 'Metal', holo: 'Holo' }
+const NAMES: Record<Options['tool'], string> = { brush: 'Brush', crayon: 'Crayon', marker: 'Marker', pencil: 'Pencil', fill: 'Fill', eraser: 'Eraser', eyedropper: 'Picker', glitter: 'Glitter', neon: 'Neon', airbrush: 'Spray', watercolor: 'Water', pattern: 'Pattern', gradient: 'Blend', sticker: 'Sticker', shade: 'Shadow', light: 'Light', metallic: 'Metal', holo: 'Holo', smudge: 'Smudge' }
 
 interface Props {
   easy: boolean

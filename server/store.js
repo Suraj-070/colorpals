@@ -41,6 +41,7 @@ export async function openStore(uri, lifeOf, images) {
         found.map(async (room) => ({
           ...room,
           paint: room.paint?.buffer, // stored as binary
+          back: room.back?.buffer,
           strokes: (await strokes.find({ room: room._id }).sort({ 'stroke.order': 1 }).toArray()).map((d) => d.stroke),
         })),
       )
@@ -50,8 +51,9 @@ export async function openStore(uri, lifeOf, images) {
       const fields = { pageId, hostId, locked, paper: paper ?? null, banned: [...banned], picture: stored ?? null, touched: new Date() }
       later(() => rooms.updateOne({ _id: id }, { $set: fields }, { upsert: true }))
     },
-    savePaint(id, paint) {
-      later(() => rooms.updateOne({ _id: id }, { $set: { paint } }, { upsert: true }))
+    savePaint(id, layers) {
+      const set = Object.fromEntries(Object.entries(layers).filter(([, v]) => v))
+      later(() => rooms.updateOne({ _id: id }, { $set: set }, { upsert: true }))
     },
     addStroke(id, stroke) {
       later(async () => {

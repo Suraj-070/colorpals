@@ -27,7 +27,7 @@ const NOTE_EXPIRE_MS = 20 * EXPIRE_MS
 const MAX_INKS = 20000
 const PAPERS = ['blank', 'ruled', 'twoLine', 'fourLine', 'grid', 'dots', 'journal']
 const lifeOf = (room) => (room.pageId === 'notebook' ? NOTE_EXPIRE_MS : EXPIRE_MS)
-const TOOLS = ['brush', 'crayon', 'marker', 'pencil', 'eraser', 'fill', 'glitter', 'neon', 'airbrush', 'watercolor', 'pattern', 'gradient', 'sticker', 'shade', 'light', 'metallic', 'holo']
+const TOOLS = ['brush', 'crayon', 'marker', 'pencil', 'eraser', 'fill', 'glitter', 'neon', 'airbrush', 'watercolor', 'pattern', 'gradient', 'sticker', 'shade', 'light', 'metallic', 'holo', 'smudge']
 const SHAPES = ['star', 'heart', 'flower', 'moon', 'cloud', 'dot']
 
 const rooms = new Map() // the live copy; the store is its backup
@@ -111,7 +111,7 @@ app.use('/api', accounts)
 const http = createServer(app)
 const io = new Server(http, {
   cors: { origin: process.env.CLIENT_ORIGIN || false },
-  maxHttpBufferSize: 2 * MAX_PICTURE + 1024 * 1024, // a photo and the paint on it
+  maxHttpBufferSize: 3 * MAX_PICTURE + 1024 * 1024, // a photo and the paint on it
 })
 
 const text = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '')
@@ -128,6 +128,7 @@ function clean(s, userId) {
     ...(/^#[0-9a-f]{6}$/i.test(s.color2) && { color2: s.color2 }),
     ...(SHAPES.includes(s.shape) && { shape: s.shape }),
     ...(num(s.angle, 0, 360) && { angle: s.angle }),
+    ...(s.back === true && { back: true }),
     ...(Array.isArray(s.mirror) && s.mirror.length === 3 && [4, 6, 8].includes(s.mirror[0]) && s.mirror.every((n) => num(n, 0, 3000)) && { mirror: s.mirror }),
     id: text(s.id, 40), userId, tool: s.tool, color: s.color, size: s.size, opacity: s.opacity,
     smoothing: num(s.smoothing, 0, 1) ? s.smoothing : 0.5, points: s.points,
@@ -190,16 +191,17 @@ io.on('connection', (socket) => {
     const picture = upload && cleanPicture(upload)
     if (upload && !picture) return ack({ error: 'That photo is too large to share.' })
     const paint = Buffer.isBuffer(art?.paint) && art.paint.length <= MAX_PICTURE ? art.paint : undefined
-    if (art?.paint && !paint) return ack({ error: 'That painting is too large to share.' })
-    const used = [...rooms.values()].reduce((sum, r) => sum + bytes(r.picture) + (r.paint?.length ?? 0), 0)
-    if (rooms.size >= MAX_ROOMS || used + bytes(picture) + (paint?.length ?? 0) > MAX_ALL_PICTURES)
+    const back = Buffer.isBuffer(art?.back) && art.back.length <= MAX_PICTURE ? art.back : undefined
+    if ((art?.back && !back) || (art?.paint && !paint)) return ack({ error: 'That painting is too large to share.' })
+    const used = [...rooms.values()].reduce((sum, r) => sum + bytes(r.picture) + (r.paint?.length ?? 0) + (r.back?.length ?? 0), 0)
+    if (rooms.size >= MAX_ROOMS || used + bytes(picture) + (paint?.length ?? 0) + (back?.length ?? 0) > MAX_ALL_PICTURES)
       return ack({ error: 'The server is full. Try again later.' })
     const id = newCode()
     const hostId = hash(key)
     // The host's own painting so far, so the room does not start blank.
     const strokes = (Array.isArray(art?.strokes) ? art.strokes.slice(-MAX_CARRIED) : []).map((s) => clean(s, hostId)).filter(Boolean)
     strokes.forEach((s, i) => (s.order = i + 1))
-    rooms.set(id, { pageId: text(pageId, 40), picture, paint, strokes, order: strokes.length, hostId, locked: false, banned: new Set() })
+    rooms.set(id, { pageId: text(pageId, 40), picture, paint, back, strokes, order: strokes.length, hostId, locked: false, banned: new Set() })
     expire(id)
     if (picture && images)
       rooms.get(id).stored = await images.put(id, picture).catch((error) => console.warn('Saving a photo failed:', error.message))
@@ -207,14 +209,14 @@ io.on('connection', (socket) => {
     const room = rooms.get(id)
     if (savable(room)) {
       for (const stroke of room.strokes) store.addStroke(id, stroke)
-      if (paint) store.savePaint(id, paint)
+      if (paint || back) store.savePaint(id, { paint, back })
     }
     ack({ room: id })
   })
 
   on('peek', ({ room }, ack) => {
     const { room: found, error } = lookUp(socket, room)
-    ack(found ? { pageId: found.pageId, picture: found.picture, paint: found.paint } : { error })
+    ack(found ? { pageId: found.pageId, picture: found.picture, paint: found.paint, back: found.back } : { error })
   })
 
   on('join', ({ room, name, key }, ack) => {
@@ -303,9 +305,9 @@ io.on('connection', (socket) => {
   })
 
   // Strokes in progress and cursors: passed on, never stored.
-  on('live', ({ stroke, from, points, cursor, cancel }) => {
+  on('live', ({ stroke, from, points, cursor, view, cancel }) => {
     const { room, userId, name } = socket.data
-    if (room && !(stroke && blocked())) socket.to(room).emit('live', { userId, name, stroke, from, points, cursor, cancel })
+    if (room && !(stroke && blocked())) socket.to(room).emit('live', { userId, name, stroke, from, points, cursor, view, cancel })
   })
 
   let reacted = 0
