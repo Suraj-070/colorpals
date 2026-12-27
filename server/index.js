@@ -27,7 +27,7 @@ const NOTE_EXPIRE_MS = 20 * EXPIRE_MS
 const MAX_INKS = 20000
 const PAPERS = ['blank', 'ruled', 'twoLine', 'fourLine', 'grid', 'dots', 'journal']
 const lifeOf = (room) => (room.pageId === 'notebook' ? NOTE_EXPIRE_MS : EXPIRE_MS)
-const TOOLS = ['brush', 'crayon', 'marker', 'pencil', 'eraser', 'fill', 'glitter', 'neon', 'airbrush', 'watercolor', 'pattern', 'gradient', 'sticker']
+const TOOLS = ['brush', 'crayon', 'marker', 'pencil', 'eraser', 'fill', 'glitter', 'neon', 'airbrush', 'watercolor', 'pattern', 'gradient', 'sticker', 'shade', 'light', 'metallic', 'holo']
 const SHAPES = ['star', 'heart', 'flower', 'moon', 'cloud', 'dot']
 
 const rooms = new Map() // the live copy; the store is its backup
@@ -128,6 +128,7 @@ function clean(s, userId) {
     ...(/^#[0-9a-f]{6}$/i.test(s.color2) && { color2: s.color2 }),
     ...(SHAPES.includes(s.shape) && { shape: s.shape }),
     ...(num(s.angle, 0, 360) && { angle: s.angle }),
+    ...(Array.isArray(s.mirror) && s.mirror.length === 3 && [4, 6, 8].includes(s.mirror[0]) && s.mirror.every((n) => num(n, 0, 3000)) && { mirror: s.mirror }),
     id: text(s.id, 40), userId, tool: s.tool, color: s.color, size: s.size, opacity: s.opacity,
     smoothing: num(s.smoothing, 0, 1) ? s.smoothing : 0.5, points: s.points,
     seed: Number.isInteger(s.seed) ? s.seed : 0, hasPressure: !!s.hasPressure,
@@ -305,6 +306,14 @@ io.on('connection', (socket) => {
   on('live', ({ stroke, from, points, cursor, cancel }) => {
     const { room, userId, name } = socket.data
     if (room && !(stroke && blocked())) socket.to(room).emit('live', { userId, name, stroke, from, points, cursor, cancel })
+  })
+
+  let reacted = 0
+  on('react', ({ emoji }) => {
+    const { room, name } = socket.data
+    if (!room || !['❤️', '⭐', '👏', '🎨'].includes(emoji) || Date.now() - reacted < 400) return
+    reacted = Date.now()
+    io.to(room).emit('react', { name, emoji })
   })
 
   on('lock', ({ locked }) => {

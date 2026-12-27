@@ -4,7 +4,19 @@ import { drawGrain } from './grain'
 import { drawVersion } from './versions'
 import type { Stroke } from './types'
 
-export function drawStroke(ctx: CanvasRenderingContext2D, stroke: Stroke, complete: boolean) {
+export function drawStroke(ctx: CanvasRenderingContext2D, stroke: Stroke, complete: boolean): void {
+  if (stroke.mirror) {
+    const [copies, x, y] = stroke.mirror
+    for (let i = 0; i < copies; i++) {
+      ctx.save()
+      ctx.translate(x, y)
+      ctx.rotate((i * Math.PI * 2) / copies)
+      ctx.translate(-x, -y)
+      drawStroke(ctx, { ...stroke, mirror: undefined }, complete)
+      ctx.restore()
+    }
+    return
+  }
   if (stroke.tool === 'fill' || stroke.tool === 'gradient' || drawEffect(ctx, stroke) || drawVersion(ctx, stroke, complete)) return
   if (stroke.tool === 'crayon' || stroke.tool === 'pencil') return drawGrain(ctx, stroke, stroke.tool)
   const marker = stroke.tool === 'marker' || stroke.tool === 'eraser' // even width, no taper

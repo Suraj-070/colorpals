@@ -4,6 +4,7 @@ import { toast } from '../ui/feedback'
 import { Art } from '../ui/Library'
 import { act, card, field, pill } from './AdminScreen'
 import { admin } from './api'
+import { PhotoLines, type Drawn } from './PhotoLines'
 
 const LEVELS = ['Easy', 'Medium', 'Hard']
 const MAX_SIDE = 1400
@@ -37,6 +38,9 @@ export function Pages() {
   const [category, setCategory] = useState('All')
   const [level, setLevel] = useState('All')
   const [busy, setBusy] = useState(false)
+  const [upload, setUpload] = useState<File>()
+  const [isPhoto, setIsPhoto] = useState(false)
+  const [drawn, setDrawn] = useState<Drawn>()
   const byId = new Map(changes.map((c) => [c.id, c]))
   const categories = [...new Set(PAGES.map((p) => p.category))]
   const shown = PAGES.filter((p) => (category === 'All' || p.category === category) && (level === 'All' || p.level === level))
@@ -47,10 +51,11 @@ export function Pages() {
     e.preventDefault()
     const form = new FormData(e.currentTarget)
     const file = form.get('file') as File | null
+    if (!page && isPhoto && !drawn) return toast('Wait for the lines to be drawn.')
     setBusy(true)
     let picture
     try {
-      picture = file?.size ? await prepare(file) : undefined
+      picture = !page && isPhoto ? drawn : file?.size ? await prepare(file) : undefined
     } catch {
       setBusy(false)
       return toast('Could not read that picture.')
@@ -84,10 +89,16 @@ export function Pages() {
         {page ? (
           <Art page={page} className="mx-auto w-40" />
         ) : (
-          <label className="block text-sm">
-            Line drawing, black on white (PNG, JPG or SVG)
-            <input name="file" type="file" accept="image/png,image/jpeg,image/svg+xml" required className="mt-1 block w-full" />
-          </label>
+          <div className="space-y-2">
+            <label className="block text-sm">
+              Picture (PNG, JPG or SVG)
+              <input name="file" type="file" accept="image/png,image/jpeg,image/svg+xml,image/webp,image/heic,image/heif" required className="mt-1 block w-full" onChange={(e) => setUpload(e.target.files?.[0])} />
+            </label>
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={isPhoto} onChange={(e) => { setIsPhoto(e.target.checked); setDrawn(undefined) }} /> It's a photo: draw the border lines
+            </label>
+            {isPhoto && upload && <PhotoLines file={upload} onDrawn={setDrawn} />}
+          </div>
         )}
         <input name="title" aria-label="Title" placeholder="Title" required maxLength={40} defaultValue={page?.title} className={field} />
         <input name="category" aria-label="Category" placeholder="Category (pick one or type a new one)" required maxLength={30} list="categories" defaultValue={page?.category} className={field} />
@@ -118,7 +129,7 @@ export function Pages() {
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap gap-2">
-        <button className={`${pill} bg-neutral-900 text-white`} onClick={() => setEditing('new')}>+ Add page</button>
+        <button className={`${pill} bg-neutral-900 text-white`} onClick={() => { setUpload(undefined); setIsPhoto(false); setDrawn(undefined); setEditing('new') }}>+ Add page</button>
         {filter('Category', category, setCategory, categories)}
         {filter('Difficulty', level, setLevel, LEVELS)}
       </div>

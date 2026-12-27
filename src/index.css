@@ -59,3 +59,12 @@ button:focus-visible, label:focus-within:has(input[type='file']) {
     animation: none;
   }
 }
+
+.float-up {
+  animation: float-up 2.2s ease-out forwards;
+}
+@keyframes float-up {
+  from { transform: translateY(0) scale(0.6); opacity: 0; }
+  15% { opacity: 1; transform: translateY(-20px) scale(1.15); }
+  to { transform: translateY(-220px) scale(1); opacity: 0; }
+}

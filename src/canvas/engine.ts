@@ -6,6 +6,8 @@ import type { Point, Stroke } from '../drawing/types'
 import type { LiveMessage, Session } from '../room/session'
 import { LINE, PAGE_H as SHEET_H, PAGE_W as SHEET_W, type Sheet } from '../pages/pages'
 import { loadArtwork, saveArtwork } from '../storage/db'
+import { snapShape } from '../drawing/snap'
+import { paperPattern, type Texture } from '../drawing/texture'
 
 const RES = 2 // paint bitmap pixels per page pixel
 const UNDO_LIMIT = 30
@@ -22,6 +24,8 @@ export interface Options {
   color2?: string // gradient bottom colour
   shape?: string // stickers and pattern
   angle?: number
+  mirror?: number // Pro: copies of each stroke around the centre
+  snap?: boolean // Pro: hold still to straighten a line or circle
   locked?: boolean // the room host stopped painting; zoom and pan still work
 }
 
@@ -65,6 +69,7 @@ export function createEngine(
   const undone: Stroke[] = []
   const base = offscreen(PAGE_W * RES, PAGE_H * RES) // strokes too old to undo
   let baked = 0 // how many strokes are in base
+  let changed = false // painted on since this screen opened
   let seed: ImageBitmap | null = null // brought into the room by its host
   let active: { pointerId: number; pointerType: string; stroke: Stroke } | null = null
   let regions: Regions | null = null
@@ -204,7 +209,13 @@ export function createEngine(
     target.globalAlpha = stroke.opacity
     // Marker ink darkens whatever is already under it.
     target.globalCompositeOperation =
-      stroke.tool === 'marker' || stroke.tool === 'watercolor' ? 'multiply' : stroke.tool === 'eraser' ? 'destination-out' : 'source-over'
+      stroke.tool === 'marker' || stroke.tool === 'watercolor'
+        ? 'multiply'
+        : stroke.tool === 'eraser'
+          ? 'destination-out'
+          : stroke.tool === 'shade' || stroke.tool === 'light'
+            ? 'source-atop' // only over paint that is there
+            : 'source-over'
     target.drawImage(scratch.canvas, 0, 0)
   }
 
@@ -231,6 +242,7 @@ export function createEngine(
   }
 
   const add = (stroke: Stroke, fresh = false) => {
+    if (fresh) changed = true
     paintStroke(bitmap, stroke)
     if (stroke.tool === 'clear') wet.clear()
     else {
@@ -319,6 +331,11 @@ export function createEngine(
   const preview = (ctx: CanvasRenderingContext2D, stroke: Stroke) => {
     drawStroke(ctx, stroke, false)
     if (stroke.regionClip) clip(ctx, stroke.regionClip)
+    if (stroke.tool === 'shade' || stroke.tool === 'light') {
+      ctx.globalCompositeOperation = 'destination-in'
+      ctx.drawImage(bitmap.canvas, 0, 0, PAGE_W, PAGE_H)
+      ctx.globalCompositeOperation = 'source-over'
+    }
     // Over a photo, erasing previews the photo itself instead of white.
     if (photo && stroke.tool === 'eraser') {
       ctx.globalCompositeOperation = 'source-in'
@@ -452,6 +469,22 @@ export function createEngine(
     if (photo) paintCtx.drawImage(photo, 0, 0, PAGE_W, PAGE_H)
     paintCtx.drawImage(bitmap.canvas, 0, 0, PAGE_W, PAGE_H)
     wet.draw(paintCtx)
+    texture(paintCtx)
+  }
+
+  let grain: Texture = 'white'
+  const texture = (ctx: CanvasRenderingContext2D) => {
+    const pattern = paperPattern(grain)
+    if (!pattern) return
+    ctx.save()
+    ctx.globalCompositeOperation = 'multiply'
+    ctx.fillStyle = pattern
+    ctx.fillRect(0, 0, PAGE_W, PAGE_H)
+    ctx.restore()
+  }
+  const setPaper = (next: Texture) => {
+    grain = next
+    scheduleView()
   }
 
   const wet = createWet(RES, PAGE_W, PAGE_H, renderPaint)
@@ -533,7 +566,31 @@ export function createEngine(
     return `#${hex(0)}${hex(1)}${hex(2)}`
   }
 
+  // Resting the finger at the end of a line or circle tidies it.
+  let still = { x: 0, y: 0, timer: 0 }
+  let snapped = false
+  const hold = (x: number, y: number) => {
+    if (!options.current.snap || Math.hypot(x - still.x, y - still.y) * view.scale < 6) return
+    clearTimeout(still.timer)
+    still = {
+      x,
+      y,
+      timer: window.setTimeout(() => {
+        if (!active || ['eraser', 'sticker', 'fill', 'gradient'].includes(active.stroke.tool)) return
+        const tidy = snapShape(active.stroke.points)
+        if (!tidy) return
+        active.stroke.points = tidy
+        active.stroke.smoothing = 0
+        snapped = true
+        sent.points = 0 // send the new shape whole
+        share([x, y])
+        schedule()
+      }, 550),
+    }
+  }
+
   const discard = () => {
+    clearTimeout(still.timer)
     if (active) room?.live({ cancel: true })
     picking = null
     active = null
@@ -567,14 +624,16 @@ export function createEngine(
     const point = toPoint(e)
     const [x, y] = [Math.floor(point[0]), Math.floor(point[1])]
     if (!regions || x < 0 || y < 0 || x >= PAGE_W || y >= PAGE_H) return
-    const { tool, variant, color, color2, shape, angle, size, opacity, smoothing, inside } = options.current
+    const { tool, variant, color, color2, shape, angle, size, opacity, smoothing, inside, mirror } = options.current
     const fills = tool === 'fill' || tool === 'gradient'
     if (tool === 'eyedropper') {
       picking = { pointerId: e.pointerId, x, y } // picked on lift, so a pinch picks nothing
       return
     }
     const label = regions.labels[y * PAGE_W + x]
-    if (!label && tool !== 'sticker' && (inside || fills)) return
+    // Mirrored copies land in other shapes, so they are not kept inside one.
+    const mirrored = !!mirror && mirror > 1 && !fills && tool !== 'sticker'
+    if (!label && tool !== 'sticker' && !mirrored && (inside || fills)) return
     active = {
       pointerId: e.pointerId,
       pointerType: e.pointerType,
@@ -593,13 +652,16 @@ export function createEngine(
         points: [point],
         seed: Math.floor(Math.random() * 2 ** 31),
         hasPressure: e.pointerType === 'pen',
-        regionClip: tool !== 'sticker' && (fills || inside) ? label : null,
+        regionClip: tool !== 'sticker' && !mirrored && (fills || inside) ? label : null,
+        ...(mirrored && { mirror: [mirror, PAGE_W / 2, PAGE_H / 2] as [number, number, number] }),
         order: null,
       },
     }
     live.style.mixBlendMode = tool === 'marker' || tool === 'watercolor' ? 'multiply' : 'normal'
     live.style.opacity = String(active.stroke.opacity)
     sent = { at: 0, points: 0 }
+    snapped = false
+    hold(point[0], point[1])
     share([point[0], point[1]])
     if (!fills) schedule()
   }
@@ -622,8 +684,10 @@ export function createEngine(
       return schedule()
     }
     const samples = e.getCoalescedEvents?.() ?? []
+    if (snapped) return
     for (const sample of samples.length ? samples : [e]) active.stroke.points.push(toPoint(sample))
     const [x, y] = toPoint(e)
+    hold(x, y)
     share([x, y])
     schedule()
   }
@@ -698,11 +762,15 @@ export function createEngine(
     out.fillRect(0, 0, PAGE_W, PAGE_H)
     if (photo) out.drawImage(photo, 0, 0, PAGE_W, PAGE_H)
     out.drawImage(bitmap.canvas, 0, 0, PAGE_W, PAGE_H)
+    texture(out)
     drawLines(out)
     return new Promise<Blob | null>((resolve) => out.canvas.toBlob(resolve, 'image/png'))
   }
 
-  return { undo, redo, clear: clearPage, exportPNG, destroy, zoomLevel: () => view.scale }
+  // True once there is new paint to keep; joining a painted room counts.
+  const worthKeeping = () => !!regions && strokes[strokes.length - 1]?.tool !== 'clear' && (changed || (!!room && (strokes.length > 0 || !!seed)))
+
+  return { undo, redo, clear: clearPage, exportPNG, worthKeeping, setPaper, destroy, zoomLevel: () => view.scale }
 }
 
 export type Engine = ReturnType<typeof createEngine>

@@ -1,6 +1,6 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ask, toast } from '../ui/feedback'
-import type { Person, Session, Status } from './session'
+import type { Person, Reaction, Session, Status } from './session'
 
 interface Props {
   session: Session
@@ -106,5 +106,38 @@ export function RoomPanel({ session, status, onClose }: Props) {
         </>
       )}
     </div>
+  )
+}
+
+/** Cheer a friend on: the emoji floats up on everyone's screen. */
+export function Reactions({ session }: { session: Session }) {
+  const [shown, setShown] = useState<(Reaction & { key: number; left: number })[]>([])
+  useEffect(
+    () =>
+      session.onReact((r) => {
+        const key = performance.now()
+        setShown((list) => [...list.slice(-11), { ...r, key, left: 10 + Math.random() * 70 }])
+        setTimeout(() => setShown((list) => list.filter((x) => x.key !== key)), 2200)
+      }),
+    [session],
+  )
+  return (
+    <>
+      <div aria-live="polite" className="pointer-events-none absolute inset-0 overflow-hidden">
+        {shown.map((r) => (
+          <span key={r.key} className="float-up absolute bottom-16 flex flex-col items-center text-4xl" style={{ left: `${r.left}%` }}>
+            {r.emoji}
+            <span className="rounded-full bg-black/60 px-2 text-xs text-white">{r.name}</span>
+          </span>
+        ))}
+      </div>
+      <div className="absolute bottom-2 right-2 flex gap-1 rounded-full bg-white/90 p-1 shadow">
+        {['❤️', '⭐', '👏', '🎨'].map((emoji) => (
+          <button key={emoji} aria-label={`React ${emoji}`} className="h-9 w-9 rounded-full text-lg active:scale-125" onClick={() => session.react(emoji)}>
+            {emoji}
+          </button>
+        ))}
+      </div>
+    </>
   )
 }

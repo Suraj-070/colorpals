@@ -96,6 +96,11 @@ function userKey() {
   }
 }
 
+export interface Reaction {
+  name: string
+  emoji: string
+}
+
 export function createSession(room: string, name: string) {
   const socket = server()
   let key = userKey()
@@ -174,6 +179,8 @@ export function createSession(room: string, name: string) {
     notes?.remove(id)
   })
   socket.on('notice', (text: string) => toast(text))
+  let reaction: ((r: Reaction) => void) | null = null
+  socket.on('react', (r: Reaction) => reaction?.(r))
   socket.on('paper', (paper: PaperStyle) => notes?.paper(paper))
   socket.on('left', (userId: string) => {
     handlers?.left(userId)
@@ -206,6 +213,11 @@ export function createSession(room: string, name: string) {
     },
     id: room,
     reconnect,
+    react: (emoji: string) => send('react', { emoji }),
+    onReact: (listener: (r: Reaction) => void) => {
+      reaction = listener
+      return () => void (reaction = null)
+    },
     addInk: (ink: Ink) => {
       unsent.set(ink.id, ink)
       send('ink', ink)

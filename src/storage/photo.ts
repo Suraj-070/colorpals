@@ -1,4 +1,4 @@
-import { PAGE_H } from '../pages/pages'
+import { LINE, PAGE_H } from '../pages/pages'
 import { savePhoto } from './db'
 
 const MAX = PAGE_H * 2 // longest side kept, matches the paint bitmap
@@ -48,4 +48,19 @@ export async function addPhoto(outline: HTMLCanvasElement, photo?: HTMLCanvasEle
     ...pageSize(outline),
   })
   return id
+}
+
+/** Draws what the line-art worker found. */
+export function paintLines(ctx: CanvasRenderingContext2D, lines: Uint8Array, width: number) {
+  ctx.fillStyle = '#111'
+  ctx.beginPath()
+  lines.forEach((edge, i) => {
+    if (!edge) return
+    const x = i % width
+    const y = (i / width) | 0
+    if (edge === 2) return ctx.rect(x, y, 1, 1)
+    ctx.moveTo(x + LINE * 0.375, y)
+    ctx.arc(x, y, LINE * 0.375, 0, Math.PI * 2)
+  })
+  ctx.fill()
 }

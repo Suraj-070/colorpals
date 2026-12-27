@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Sheet } from '../pages/pages'
-import { Presence, RoomPanel } from '../room/RoomPanel'
+import { Presence, Reactions, RoomPanel } from '../room/RoomPanel'
+import { TEXTURES, type Texture } from '../drawing/texture'
 import type { Session, Status } from '../room/session'
 import { ColorBar } from '../ui/ColorBar'
 import { ask, Spinner, toast } from '../ui/feedback'
@@ -16,6 +17,7 @@ import { hasVersions, VERSIONS, type Versioned } from '../drawing/versions'
 import { ToolDrawer, toolsFor } from '../ui/ToolDrawer'
 import { ToolExtras } from '../ui/ToolExtras'
 import { createEngine, type Engine, type Options } from './engine'
+import { artistName, keepWork, newWork } from '../storage/works'
 
 function useStored(key: string) {
   const [value, setValue] = useState<string[]>(() => {
@@ -64,6 +66,14 @@ export function PaintCanvas({ page, mode, onBack, onMode, room, onShare }: Props
   const cursor = useRef<CursorHandle>(null)
   const [status, setStatus] = useState<Status>()
   useEffect(() => room?.watch(setStatus), [room])
+  // Everyone who has been in the room with you, for the credit on the saved picture.
+  const company = useRef({ me: '', others: new Map<string, string>() })
+  useEffect(() => {
+    for (const person of status?.people ?? []) {
+      if (person.userId === status!.me) company.current.me = person.name
+      else company.current.others.set(person.userId, person.name)
+    }
+  }, [status])
   const [panel, setPanel] = useState(false)
   // A new room opens on its invite.
   const invited = useRef(false)
@@ -77,14 +87,14 @@ export function PaintCanvas({ page, mode, onBack, onMode, room, onShare }: Props
   const [second, setSecond] = useState(false) // which gradient colour the palette sets
   const [sizes, setSizes] = useState(() => {
     const k = page.paths.length || page.image ? 1 : 0.5 // photos have finer detail than drawn pages
-    return { brush: 36 * k, crayon: 44 * k, marker: 40 * k, pencil: 14 * k, eraser: 48 * k, fill: 0, eyedropper: 0, glitter: 44 * k, neon: 16 * k, airbrush: 90 * k, watercolor: 60 * k, pattern: 40 * k, gradient: 0, sticker: 140 * k }
+    return { brush: 36 * k, crayon: 44 * k, marker: 40 * k, pencil: 14 * k, eraser: 48 * k, fill: 0, eyedropper: 0, glitter: 44 * k, neon: 16 * k, airbrush: 90 * k, watercolor: 60 * k, pattern: 40 * k, gradient: 0, sticker: 140 * k, shade: 70 * k, light: 60 * k, metallic: 30 * k, holo: 40 * k }
   })
   const lastTool = useRef<Options['tool']>('crayon')
   const [history, setHistory] = useState({ undo: false, redo: false })
   const [recent, setRecent] = useStored('colorpals.recent')
   const [favorites, setFavorites] = useStored('colorpals.favorites')
   const easy = mode === 'easy'
-  const tool = toolsFor(easy).includes(options.tool) ? options.tool : 'crayon'
+  const tool = toolsFor(easy, mode === 'pro').includes(options.tool) ? options.tool : 'crayon'
   const blending = tool === 'gradient' && second
   if (tool !== 'eyedropper') lastTool.current = tool
   const pro = mode === 'pro'
@@ -112,8 +122,27 @@ export function PaintCanvas({ page, mode, onBack, onMode, room, onShare }: Props
     if (!pro || !hasVersions(name)) return undefined
     return VERSIONS[name].slice(1).find((v) => v.id === picked[name])?.id // the first one is the normal tool
   }
+  const [mirror, setMirror] = useState(0)
+  const [paper, setPaper] = useState<Texture>(() => {
+    try {
+      const saved = localStorage.getItem('colorpals.paper')
+      return saved && saved in TEXTURES ? (saved as Texture) : 'white'
+    } catch {
+      return 'white'
+    }
+  })
+  const nextPaper = () => {
+    const names = Object.keys(TEXTURES) as Texture[]
+    const next = names[(names.indexOf(paper) + 1) % names.length]
+    setPaper(next)
+    try {
+      localStorage.setItem('colorpals.paper', next)
+    } catch {
+      // private mode: keep it for this visit only
+    }
+  }
   const optionsRef = useRef<Options>({ ...options, size: sizes[options.tool] })
-  optionsRef.current = { ...options, variant: variantOf(tool), tool, size: sizes[tool], opacity: easy ? 1 : options.opacity, smoothing: easy ? 0.5 : options.smoothing, inside: easy || options.inside, locked }
+  optionsRef.current = { ...options, variant: variantOf(tool), tool, size: sizes[tool], opacity: easy ? 1 : options.opacity, smoothing: easy ? 0.5 : options.smoothing, inside: easy || options.inside, mirror: pro ? mirror : 0, snap: pro, locked }
 
   const [ready, setReady] = useState(false)
   const [preview, setPreview] = useState<number>() // on-screen brush width, while the size is changing
@@ -122,6 +151,9 @@ export function PaintCanvas({ page, mode, onBack, onMode, room, onShare }: Props
     const timer = setTimeout(() => setPreview(undefined), 900)
     return () => clearTimeout(timer)
   }, [preview])
+  useEffect(() => {
+    if (ready) engine.current?.setPaper(pro ? paper : 'white')
+  }, [paper, pro, ready])
 
   useEffect(() => {
     setHistory({ undo: false, redo: false })
@@ -133,7 +165,23 @@ export function PaintCanvas({ page, mode, onBack, onMode, room, onShare }: Props
       setReady(true)
       showTip()
     })
-    return () => engine.current!.destroy()
+    // Keeps the picture in the profile gallery when you leave, or switch away from the app.
+    const keep = () => {
+      const made = engine.current!
+      if (!made.worthKeeping()) return
+      const names = room && { id: room.id, me: company.current.me || artistName(), others: [...company.current.others.values()] }
+      made
+        .exportPNG()
+        .then((picture) => picture && keepWork(picture, page.id, names))
+        .catch((error) => console.warn('Could not add to the gallery', error))
+    }
+    const hidden = () => document.visibilityState === 'hidden' && keep()
+    document.addEventListener('visibilitychange', hidden)
+    return () => {
+      document.removeEventListener('visibilitychange', hidden)
+      keep()
+      engine.current!.destroy()
+    }
   }, [page, setRecent, room])
 
   // Phones get the share sheet (save to Photos); elsewhere it downloads.
@@ -157,7 +205,12 @@ export function PaintCanvas({ page, mode, onBack, onMode, room, onShare }: Props
   }
 
   const clearPage = async () => {
-    if (await ask('Clear the whole page? You can undo this.', 'Clear')) engine.current?.clear()
+    if (!(await ask('Clear the whole page? You can undo this.', 'Clear'))) return
+    // What was there stays in the gallery; new paint starts a new entry.
+    const picture = engine.current?.worthKeeping() && (await engine.current.exportPNG())
+    if (picture) await keepWork(picture, page.id).catch(() => {})
+    newWork(page.id)
+    engine.current?.clear()
   }
 
   // Ctrl/Cmd + Z undoes, with Shift (or Ctrl + Y) redoes.
@@ -177,6 +230,7 @@ export function PaintCanvas({ page, mode, onBack, onMode, room, onShare }: Props
   const button = `flex shrink-0 flex-col items-center justify-center gap-0.5 rounded-2xl bg-neutral-100 px-1 text-[0.625rem] font-medium leading-none disabled:opacity-35 ${easy ? 'h-13 min-w-11 max-[359px]:min-w-10' : 'h-11 min-w-10'}`
   const icon = easy ? 'h-6 w-6' : 'h-5 w-5'
   const more = [
+    ...(pro ? [{ label: `Paper: ${TEXTURES[paper]}`, icon: <Icon name="lines" />, onClick: nextPaper }] : []),
     ...(!room ? [{ label: 'Clear page', icon: <Icon name="clear" />, onClick: clearPage }] : []),
     ...(!room && onShare ? [{ label: 'Paint together', icon: <Icon name="share" />, onClick: onShare }] : []),
   ]
@@ -207,6 +261,12 @@ export function PaintCanvas({ page, mode, onBack, onMode, room, onShare }: Props
           )}
         </div>
         <div className="flex gap-0.5 sm:gap-1">
+          {pro && (
+            <button className={`${button} ${mirror ? '!bg-neutral-900 text-white' : ''}`} title="Mirror painting" aria-pressed={!!mirror} onClick={() => setMirror(mirror === 0 ? 4 : mirror === 8 ? 0 : mirror + 2)}>
+              <span aria-hidden="true" className="text-base">❋</span>
+              {mirror ? `Mirror ${mirror}` : 'Mirror'}
+            </button>
+          )}
           {!easy && (
             <button className={`${button} ${options.inside ? '!bg-neutral-900 text-white' : ''}`} title="Stay inside the lines" aria-pressed={options.inside} onClick={() => set({ inside: !options.inside })}>
               {item('lines', 'Inside')}
@@ -266,6 +326,7 @@ export function PaintCanvas({ page, mode, onBack, onMode, room, onShare }: Props
           </p>
         )}
         {room && status && !status.gone && <Presence status={status} onOpen={() => setPanel(true)} />}
+        {room && !status?.gone && <Reactions session={room} />}
         {room && status && panel && !status.gone && <RoomPanel session={room} status={status} onClose={() => setPanel(false)} />}
         {status?.gone && (
           <div role="alert" className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/50 text-white">
@@ -293,6 +354,7 @@ export function PaintCanvas({ page, mode, onBack, onMode, room, onShare }: Props
         </div>
         <ToolDrawer
           easy={easy}
+          pro={pro}
           tool={tool}
           color={options.color}
           versionName={pro ? (name) => (hasVersions(name) ? (VERSIONS[name].find((v) => v.id === variantOf(name))?.name ?? '') : undefined) : undefined}

@@ -4,6 +4,7 @@ import { deleteArtwork, deletePhoto, loadNotebook, loadPhoto, savedPages, savedP
 import { AccountButton } from './AccountButton'
 import { Avatar } from './Avatar'
 import { ask, Spinner, toast } from './feedback'
+import { Gallery } from './Gallery'
 import { Icon } from './Icons'
 import { Art } from './Library'
 
@@ -100,6 +101,7 @@ export function Profile({ onBack, onOpen }: { onBack: () => void; onOpen: (id: s
           <Spinner label="Loading your work…" />
         ) : (
           <>
+            <Gallery />
             {section('My paintings', 'Pages you colour show up here.', paintings.map((p) => tile(p.id, p.title, false, <Art page={p} className="h-full w-full" />)))}
             {section('My photos', 'Photos you turn into pages show up here.', photos.map((p, i) => tile(p.id, `Photo ${photos.length - i}`, true, <img src={p.url} alt="" className="h-full w-full object-cover" />)))}
             <section className="space-y-3">

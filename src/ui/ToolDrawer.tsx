@@ -83,6 +83,31 @@ export const art = (c: string): Record<Options['tool'], ReactNode> => ({
       <path d="M4 9h16" stroke={c} strokeDasharray="2 2" />
     </>
   ),
+  shade: (
+    <>
+      <circle cx="12" cy="12" r="9" fill={c} />
+      <path d="M12 3a9 9 0 0 1 0 18z" fill="#000" opacity=".45" />
+    </>
+  ),
+  light: (
+    <>
+      <circle cx="12" cy="12" r="5" fill={c} />
+      <path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2" />
+    </>
+  ),
+  metallic: (
+    <>
+      <path d="M4 16l8-12 8 12-8 5z" fill={c} />
+      <path d="M12 4l-2 12 2 5M4 16h16" />
+    </>
+  ),
+  holo: (
+    <>
+      <path d="M3 18a9 9 0 0 1 18 0" stroke="#e11d48" strokeWidth="2.5" />
+      <path d="M6 18a6 6 0 0 1 12 0" stroke="#f59e0b" strokeWidth="2.5" />
+      <path d="M9 18a3 3 0 0 1 6 0" stroke="#0ea5e9" strokeWidth="2.5" />
+    </>
+  ),
   sticker: (
     <>
       <path d="M4 4h16v10l-6 6H4z" />
@@ -101,23 +126,25 @@ export const art = (c: string): Record<Options['tool'], ReactNode> => ({
 
 const EASY: Options['tool'][] = ['brush', 'crayon', 'marker', 'fill', 'eraser', 'glitter', 'sticker']
 const ARTIST: Options['tool'][] = ['brush', 'crayon', 'marker', 'pencil', 'fill', 'eraser', 'eyedropper', 'glitter', 'neon', 'airbrush', 'watercolor', 'pattern', 'gradient']
-export const toolsFor = (easy: boolean) => (easy ? EASY : ARTIST)
-const NAMES: Record<Options['tool'], string> = { brush: 'Brush', crayon: 'Crayon', marker: 'Marker', pencil: 'Pencil', fill: 'Fill', eraser: 'Eraser', eyedropper: 'Picker', glitter: 'Glitter', neon: 'Neon', airbrush: 'Spray', watercolor: 'Water', pattern: 'Pattern', gradient: 'Blend', sticker: 'Sticker' }
+const PRO: Options['tool'][] = [...ARTIST.slice(0, 4), 'shade', 'light', 'metallic', 'holo', ...ARTIST.slice(4)]
+export const toolsFor = (easy: boolean, pro = false) => (easy ? EASY : pro ? PRO : ARTIST)
+const NAMES: Record<Options['tool'], string> = { brush: 'Brush', crayon: 'Crayon', marker: 'Marker', pencil: 'Pencil', fill: 'Fill', eraser: 'Eraser', eyedropper: 'Picker', glitter: 'Glitter', neon: 'Neon', airbrush: 'Spray', watercolor: 'Water', pattern: 'Pattern', gradient: 'Blend', sticker: 'Sticker', shade: 'Shadow', light: 'Light', metallic: 'Metal', holo: 'Holo' }
 
 interface Props {
   easy: boolean
+  pro?: boolean
   tool: Options['tool']
   color: string
   onPick: (tool: Options['tool']) => void
   versionName?: (tool: Options['tool']) => string | undefined // Pro mode
 }
 
-export function ToolDrawer({ easy, tool, color, onPick, versionName }: Props) {
+export function ToolDrawer({ easy, pro, tool, color, onPick, versionName }: Props) {
   const drawings = art(color)
   const fade = useScrollFade()
   return (
     <div ref={fade} className="flex justify-[safe_center] gap-0.5 overflow-x-auto border-b border-black/5 px-1 pb-1.5 side:grid side:grid-cols-5 side:gap-1.5 side:overflow-visible side:px-3 side:pb-3">
-      {toolsFor(easy).map((name) => (
+      {toolsFor(easy, pro).map((name) => (
         <button
           key={name}
           aria-label={name}

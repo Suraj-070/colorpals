@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
-import { LINE } from '../pages/pages'
-import { addPhoto, canvasOf, pageSize, readPhoto } from '../storage/photo'
+import { addPhoto, canvasOf, pageSize, paintLines, readPhoto } from '../storage/photo'
 import { Spinner } from './feedback'
 
 interface Props {
@@ -79,18 +78,7 @@ export function PhotoSetup({ file, onCancel, onDone }: Props) {
       const canvas = lines.current!
       canvas.width = width
       canvas.height = height
-      const ctx = canvas.getContext('2d')!
-      ctx.fillStyle = '#111'
-      ctx.beginPath()
-      e.data.lines.forEach((edge, i) => {
-        if (!edge) return
-        const x = i % width
-        const y = (i / width) | 0
-        if (edge === 2) return ctx.rect(x, y, 1, 1)
-        ctx.moveTo(x + LINE * 0.375, y)
-        ctx.arc(x, y, LINE * 0.375, 0, Math.PI * 2)
-      })
-      ctx.fill()
+      paintLines(canvas.getContext('2d')!, e.data.lines, width)
       setBusy(false)
     }
     worker.current.postMessage({ id, rgba: small.getImageData(0, 0, width, height).data, w: width, h: height, detail })

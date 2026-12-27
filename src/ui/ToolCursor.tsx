@@ -18,6 +18,10 @@ const TIPS: Record<Options['tool'], [x: number, y: number, turn?: number]> = {
   pattern: [12, 12],
   gradient: [20, 19],
   sticker: [12, 12],
+  shade: [12, 12],
+  light: [12, 12],
+  metallic: [4, 16],
+  holo: [3, 18],
 }
 const SIZE = 34
 

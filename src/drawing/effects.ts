@@ -70,7 +70,51 @@ function dab(color: string) {
   return canvas
 }
 
+/** Soft, faint dabs that build up: for shading and highlights. */
+function soft(ctx: CanvasRenderingContext2D, s: Stroke, points: Point[], color: string) {
+  const sprite = dab(color)
+  ctx.globalAlpha = 0.07
+  along(points, s.size / 10, (x, y) => ctx.drawImage(sprite, x - s.size / 2, y - s.size / 2, s.size, s.size))
+}
+
+const hueOf = (hex: string) => {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16))
+  return (Math.atan2(Math.sqrt(3) * (g - b), 2 * r - g - b) * 180) / Math.PI
+}
+
+/** Slanted bands across the page, so the shine shifts along a stroke. */
+function bands(ctx: CanvasRenderingContext2D, color: (i: number) => string) {
+  const gradient = ctx.createLinearGradient(0, 0, 1500, 1100)
+  for (let i = 0; i <= 48; i++) gradient.addColorStop(i / 48, color(i))
+  return gradient
+}
+
 const DRAW = {
+  shade(ctx: CanvasRenderingContext2D, s: Stroke, points: Point[]) {
+    soft(ctx, s, points, '#000000')
+  },
+  light(ctx: CanvasRenderingContext2D, s: Stroke, points: Point[]) {
+    soft(ctx, s, points, '#ffffff')
+  },
+  metallic(ctx: CanvasRenderingContext2D, s: Stroke, points: Point[]) {
+    const path = line(points)
+    const tones = [mix(s.color, 0, 0.45), s.color, mix(s.color, 255, 0.75), s.color]
+    ctx.strokeStyle = bands(ctx, (i) => tones[i % 4])
+    ctx.lineWidth = s.size
+    ctx.stroke(path)
+    stroke(ctx, path, '#ffffff', s.size * 0.12, 0.45)
+  },
+  holo(ctx: CanvasRenderingContext2D, s: Stroke, points: Point[]) {
+    const path = line(points)
+    const start = hueOf(s.color)
+    ctx.strokeStyle = bands(ctx, (i) => `hsl(${start + i * 55} 95% 70%)`)
+    ctx.lineWidth = s.size
+    ctx.stroke(path)
+    stroke(ctx, path, '#ffffff', s.size * 0.3, 0.35)
+    const random = randomFrom(s.seed)
+    ctx.globalAlpha = 0.9
+    along(points, s.size / 3, (x, y) => drawShape(ctx, 'dot', x + (random() - 0.5) * s.size * 0.8, y + (random() - 0.5) * s.size * 0.8, s.size * 0.04, 0, '#ffffff'))
+  },
   neon(ctx: CanvasRenderingContext2D, s: Stroke, points: Point[]) {
     const path = line(points)
     stroke(ctx, path, s.color, s.size * 2.4, 0.12)

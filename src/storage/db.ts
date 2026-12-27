@@ -17,9 +17,9 @@ export interface Photo {
 let db: Promise<IDBDatabase> | null = null
 function open() {
   db ??= new Promise((resolve, reject) => {
-    const request = indexedDB.open('colorpals', 2)
+    const request = indexedDB.open('colorpals', 3)
     request.onupgradeneeded = () => {
-      for (const name of ['art', 'photos'])
+      for (const name of ['art', 'photos', 'works'])
         if (!request.result.objectStoreNames.contains(name)) request.result.createObjectStore(name)
     }
     request.onsuccess = () => resolve(request.result)
@@ -56,3 +56,16 @@ export interface Notebook {
 }
 export const loadNotebook = () => run<Notebook | undefined>('readonly', (s) => s.get('notebook'))
 export const saveNotebook = (notebook: Notebook) => run('readwrite', (s) => s.put(notebook, 'notebook'))
+
+/** A picture kept for the profile, with who made it. */
+export interface Work {
+  id: string
+  at: number
+  title: string
+  image: Blob
+  by: string
+  with: string[] // others in the room, if painted together
+}
+export const saveWork = (work: Work) => run('readwrite', (s) => s.put(work, work.id), 'works')
+export const loadWorks = () => run<Work[]>('readonly', (s) => s.getAll() as IDBRequest<Work[]>, 'works')
+export const deleteWork = (id: string) => run('readwrite', (s) => s.delete(id), 'works')

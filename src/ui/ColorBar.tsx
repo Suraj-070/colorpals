@@ -1,9 +1,10 @@
 import { useState } from 'react'
-import { PALETTES } from './palettes'
+import { toast } from './feedback'
+import { fromPhoto, matching, PALETTES } from './palettes'
 import { useScrollFade } from './useScrollFade'
 
-type Tab = 'Favorites' | 'Recent' | keyof typeof PALETTES
-const TABS: Tab[] = ['Favorites', 'Recent', ...(Object.keys(PALETTES) as (keyof typeof PALETTES)[])]
+type Tab = 'Match' | 'Favorites' | 'Recent' | keyof typeof PALETTES
+const TABS: Tab[] = ['Match', 'Favorites', 'Recent', ...(Object.keys(PALETTES) as (keyof typeof PALETTES)[])]
 
 interface Props {
   easy: boolean
@@ -16,7 +17,9 @@ interface Props {
 
 export function ColorBar({ easy, color, recent, favorites, onPick, onToggleFavorite }: Props) {
   const [tab, setTab] = useState<Tab>('Basics')
-  const colors = tab === 'Favorites' ? favorites : tab === 'Recent' ? recent : PALETTES[tab]
+  // Kept while picking from the palette, or it would change under your finger.
+  const [matched, setMatched] = useState<string[]>([])
+  const colors = tab === 'Match' ? matched : tab === 'Favorites' ? favorites : tab === 'Recent' ? recent : PALETTES[tab]
   const saved = favorites.includes(color)
   const tabFade = useScrollFade()
   const swatchFade = useScrollFade()
@@ -25,13 +28,16 @@ export function ColorBar({ easy, color, recent, favorites, onPick, onToggleFavor
   return (
     <div>
       <div ref={tabFade} role="tablist" className="flex gap-1 overflow-x-auto px-2 side:flex-wrap side:overflow-visible">
-        {TABS.map((name) => (
+        {TABS.filter((name) => !easy || name !== 'Match').map((name) => (
           <button
             key={name}
             role="tab"
             aria-selected={tab === name}
             className={`h-8 shrink-0 rounded-full px-3 text-[0.8125rem] ${tab === name ? 'bg-neutral-900 text-white' : 'text-neutral-600'}`}
-            onClick={() => setTab(name)}
+            onClick={() => {
+              setTab(name)
+              if (name === 'Match') setMatched(matching(color))
+            }}
           >
             {name === 'Favorites' ? 'Favourites' : name}
           </button>
@@ -46,6 +52,22 @@ export function ColorBar({ easy, color, recent, favorites, onPick, onToggleFavor
         <button aria-label={saved ? 'Remove from favourites' : 'Add to favourites'} className="h-9 w-9 shrink-0 text-2xl leading-none text-amber-500" onClick={onToggleFavorite}>
           {saved ? '★' : '☆'}
         </button>
+        {tab === 'Match' && (
+          <label className="relative flex h-9 shrink-0 cursor-pointer items-center rounded-full bg-neutral-100 px-3 text-xs font-medium">
+            📷 From a photo
+            <input
+              type="file"
+              accept="image/*"
+              aria-label="Colours from a photo"
+              className="absolute inset-0 opacity-0"
+              onChange={(e) => {
+                const file = e.target.files?.[0]
+                e.target.value = ''
+                if (file) fromPhoto(file).then(setMatched, () => toast('Could not read that picture.'))
+              }}
+            />
+          </label>
+        )}
         {colors.map((c) => (
           <button
             key={c}
