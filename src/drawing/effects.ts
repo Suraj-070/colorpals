@@ -50,6 +50,10 @@ function stroke(ctx: CanvasRenderingContext2D, path: Path2D, color: string, widt
   ctx.stroke(path)
 }
 
+/** The colour moved towards black (0) or white (255). */
+const mix = (hex: string, to: number, amount: number) =>
+  '#' + [1, 3, 5].map((i) => Math.round(parseInt(hex.slice(i, i + 2), 16) * (1 - amount) + to * amount).toString(16).padStart(2, '0')).join('')
+
 const dabs = new Map<string, HTMLCanvasElement>()
 function dab(color: string) {
   let canvas = dabs.get(color)
@@ -98,18 +102,58 @@ const DRAW = {
     ctx.fill(wash)
   },
   glitter(ctx: CanvasRenderingContext2D, s: Stroke, points: Point[]) {
+    const { size, color } = s
+    // A glowing band: many faint passes, each narrower, so the edge fades smoothly.
+    const path = line(points)
+    for (let i = 0; i < 8; i++) stroke(ctx, path, color, size * (1.16 - i * 0.075), 0.17)
+    stroke(ctx, path, mix(color, 255, 0.5), size * 0.25, 0.2)
+
+    // Fine flakes in shades of the colour, thickest along the middle.
     const random = randomFrom(s.seed)
-    stroke(ctx, line(points), s.color, s.size, 0.55)
-    ctx.globalAlpha = 1
-    along(points, s.size / 9, (x, y) => {
-      for (let i = 0; i < 3; i++) {
-        const away = random() * s.size * 0.5
+    const tones = [mix(color, 0, 0.25), mix(color, 255, 0.35), mix(color, 255, 0.7), '#ffffff']
+    const flakes = tones.map(() => new Path2D())
+    along(points, size / 12, (x, y) => {
+      for (let i = 0; i < 6; i++) {
         const turn = random() * Math.PI * 2
-        const r = s.size * (0.025 + random() * 0.05)
-        const tone = random()
-        const color = tone < 0.45 ? '#ffffff' : tone < 0.75 ? '#fff3b0' : s.color
-        drawShape(ctx, random() < 0.15 ? 'star' : 'dot', x + Math.cos(turn) * away, y + Math.sin(turn) * away, r * 1.6, turn, color)
+        const away = (random() + random()) * size * 0.27
+        const r = size * (0.018 + random() ** 3 * 0.055)
+        const flake = flakes[Math.floor(random() * tones.length)]
+        const cx = x + Math.cos(turn) * away
+        const cy = y + Math.sin(turn) * away
+        const tilt = random() * Math.PI
+        const dx = Math.cos(tilt) * r
+        const dy = Math.sin(tilt) * r
+        flake.moveTo(cx + dx, cy + dy)
+        flake.lineTo(cx - dy * 0.6, cy + dx * 0.6)
+        flake.lineTo(cx - dx, cy - dy)
+        flake.lineTo(cx + dy * 0.6, cy - dx * 0.6)
+        flake.closePath()
       }
+    })
+    ctx.globalAlpha = 0.95
+    flakes.forEach((flake, i) => {
+      ctx.fillStyle = tones[i]
+      ctx.fill(flake)
+    })
+
+    // A few bright twinkles: a halo with a four-pointed star.
+    const chance = randomFrom(s.seed + 1)
+    const halo = dab('#ffffff')
+    ctx.fillStyle = '#ffffff'
+    along(points, size * 0.7, (x, y) => {
+      const cx = x + (chance() - 0.5) * size * 0.7
+      const cy = y + (chance() - 0.5) * size * 0.7
+      const r = size * (0.09 + chance() ** 2 * 0.2)
+      ctx.globalAlpha = 0.55
+      ctx.drawImage(halo, cx - r, cy - r, r * 2, r * 2)
+      ctx.globalAlpha = 1
+      ctx.beginPath()
+      ctx.moveTo(cx, cy - r)
+      ctx.quadraticCurveTo(cx, cy, cx + r, cy)
+      ctx.quadraticCurveTo(cx, cy, cx, cy + r)
+      ctx.quadraticCurveTo(cx, cy, cx - r, cy)
+      ctx.quadraticCurveTo(cx, cy, cx, cy - r)
+      ctx.fill()
     })
   },
   pattern(ctx: CanvasRenderingContext2D, s: Stroke, points: Point[]) {
