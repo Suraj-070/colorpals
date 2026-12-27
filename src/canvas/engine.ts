@@ -8,6 +8,7 @@ import { LINE, PAGE_H as SHEET_H, PAGE_W as SHEET_W, type Sheet } from '../pages
 import { loadArtwork, saveArtwork } from '../storage/db'
 import { snapShape } from '../drawing/snap'
 import { smudge } from '../drawing/smudge'
+import { ahead } from '../drawing/predict'
 import { paperPattern, type Texture } from '../drawing/texture'
 
 const RES = 2 // paint bitmap pixels per page pixel
@@ -54,7 +55,8 @@ export function createEngine(
   const room = shared?.session
   const othersCtx = shared?.canvas.getContext('2d')
   const ghost = offscreen(1, 1) // one other person's stroke at a time, screen size
-  const others = new Map<string, { name: string; stroke: Stroke | null; cursor?: [number, number]; view?: [number, number, number] }>()
+  // cursor is where they are; at and shown ease towards what has arrived.
+  const others = new Map<string, { name: string; stroke: Stroke | null; cursor?: [number, number]; view?: [number, number, number]; at?: [number, number]; shown: number }>()
   const pending = new Set<string>() // my strokes the server has not ordered yet
   let me = 'local'
   let sent = { at: 0, points: 0 }
@@ -387,13 +389,17 @@ export function createEngine(
     renderView()
   }
 
+  let guess: Point[] = []
+  let guessTimer = 0
   const renderLive = () => {
     frame = 0
     clear(liveCtx)
     if (!active || active.stroke.tool === 'smudge') return
     applyView(liveCtx)
     liveCtx.globalAlpha = 1 // opacity is on the canvas, so the preview matches the result
-    preview(liveCtx, active.stroke)
+    // Draw a little ahead of the finger to hide the delay. Never part of the saved stroke.
+    const early = guess.length && !snapped && active.stroke.tool !== 'sticker' && active.stroke.tool !== 'fill' && active.stroke.tool !== 'gradient'
+    preview(liveCtx, early ? { ...active.stroke, points: [...active.stroke.points, ...guess] } : active.stroke)
     // Keep drying even while the finger rests.
     clearTimeout(liveTimer)
     if (wet.live(liveCtx, active.stroke)) liveTimer = window.setTimeout(schedule, 50)
@@ -418,7 +424,9 @@ export function createEngine(
   const renderOthers = () => {
     if (!othersCtx) return
     clear(othersCtx)
-    for (const { name, stroke, cursor } of others.values()) {
+ 
+    for (const { name, stroke: all, at, shown } of others.values()) {
+      const stroke = all && shown < all.points.length ? { ...all, points: all.points.slice(0, Math.max(1, Math.ceil(shown))) } : all
       if (stroke && stroke.tool !== 'fill' && stroke.tool !== 'gradient' && stroke.tool !== 'smudge') {
         clear(ghost)
         applyView(ghost)
@@ -428,8 +436,10 @@ export function createEngine(
         othersCtx.globalAlpha = stroke.opacity
         othersCtx.drawImage(ghost.canvas, 0, 0)
       }
-      if (!cursor) continue
-      const [x, y] = toScreen(cursor[0], cursor[1])
+      if (!at) continue
+      // While they draw, the dot rides the end of the line.
+      const tip = stroke && stroke.tool !== 'sticker' ? stroke.points[stroke.points.length - 1] : at
+      const [x, y] = toScreen(tip[0], tip[1])
       othersCtx.setTransform(dpr, 0, 0, dpr, 0, 0)
       othersCtx.globalAlpha = 1
       othersCtx.fillStyle = '#111'
@@ -439,6 +449,36 @@ export function createEngine(
       othersCtx.font = '12px system-ui, sans-serif'
       othersCtx.fillText(name, x + 8, y - 6)
     }
+  }
+
+  // News arrives 20 times a second; this fills in the frames between.
+  let glide = 0
+  let glideAt = 0
+  const step = (now: number) => {
+    const t = 1 - Math.exp(-Math.min(64, now - glideAt) / 45)
+    glideAt = now
+    let moving = false
+    for (const them of others.values()) {
+      const { cursor, at, stroke } = them
+      if (cursor && at) {
+        const [dx, dy] = [cursor[0] - at[0], cursor[1] - at[1]]
+        if (Math.hypot(dx, dy) > 0.5) {
+          them.at = [at[0] + dx * t, at[1] + dy * t]
+          moving = true
+        } else them.at = cursor
+      }
+      if (stroke && them.shown < stroke.points.length) {
+        them.shown = Math.min(stroke.points.length, them.shown + Math.max(0.5, (stroke.points.length - them.shown) * t))
+        moving = true
+      }
+    }
+    renderOthers()
+    glide = moving ? requestAnimationFrame(step) : 0
+  }
+  const animate = () => {
+    if (glide) return
+    glideAt = performance.now()
+    glide = requestAnimationFrame(step)
   }
 
   // Devices can number regions differently, so find it again from the first point.
@@ -501,19 +541,26 @@ export function createEngine(
   }
 
   const onLive = ({ userId, name, stroke, from, points, cursor, view: seen, cancel }: LiveMessage & { userId: string; name: string }) => {
-    const them = others.get(userId) ?? { name, stroke: null }
+    const them = others.get(userId) ?? { name, stroke: null, shown: 0 }
     others.set(userId, them)
-    if (cursor) them.cursor = cursor
+    if (cursor) {
+      them.cursor = cursor
+      them.at ??= cursor
+    }
     if (seen) {
       them.view = seen
       if (userId === following) goTo(seen)
     }
     if (cancel) them.stroke = null
     else if (stroke && points?.length) {
-      if (from === 0) them.stroke = localise({ ...stroke, userId, points: [...points] })
+      if (from === 0) {
+        // The same stroke sent whole again (a straightened line) is shown at once.
+        them.shown = them.stroke?.id === stroke.id ? points.length : 1
+        them.stroke = localise({ ...stroke, userId, points: [...points] })
+      }
       else if (them.stroke?.id === stroke.id && them.stroke.points.length === from) them.stroke.points.push(...points)
     }
-    renderOthers()
+    animate()
   }
 
   const onLeft = (userId: string) => {
@@ -737,6 +784,9 @@ export function createEngine(
 
   const discard = () => {
     clearTimeout(still.timer)
+    clearTimeout(press)
+    clearTimeout(guessTimer)
+    guess = []
     if (active) room?.live({ cancel: true })
     picking = null
     active = null
@@ -747,17 +797,54 @@ export function createEngine(
     clear(liveCtx)
   }
 
+  // A pen in use (or just lifted) means a touching hand is resting, not painting.
+  let penDown = false
+  let penAt = -Infinity
+  const penNear = () => penDown || performance.now() - penAt < 1500
+
+  // A quick still tap with two fingers undoes, with three redoes.
+  let tap = { at: 0, fingers: 0, moved: false, from: new Map<number, { x: number; y: number }>() }
+  let press = 0 // long press: pick up the colour under the finger
+  let pressed = { x: 0, y: 0 }
+  const longPress = (e: PointerEvent, x: number, y: number) => {
+    clearTimeout(press)
+    const tool = options.current.tool
+    if (e.pointerType === 'mouse' || tool === 'eraser' || tool === 'sticker' || tool === 'eyedropper') return
+    pressed = local(e)
+    press = window.setTimeout(() => {
+      // Bare paper has no colour worth taking.
+      if (!photo && ![backLayer?.bitmap, bitmap].some((layer) => layer && layer.getImageData(Math.floor(x * RES), Math.floor(y * RES), 1, 1).data[3] > 0)) return
+      discard()
+      clear(liveCtx)
+      navigator.vibrate?.(10)
+      onEyedrop(sample(x, y))
+    }, 500)
+  }
+
   const down = (e: PointerEvent) => {
     if (e.button !== 0) return
     e.preventDefault()
     live.setPointerCapture(e.pointerId)
+    if (e.pointerType === 'pen') {
+      penDown = true
+      // Whatever the hand started before the tip landed is taken back.
+      if (touches.size) {
+        discard()
+        touches.clear()
+        pinch = null
+        tap.fingers = 0
+      }
+    }
     if (e.pointerType === 'touch') {
+      if (penDown) return
       if (e.isPrimary) {
         touches.clear()
         locked = false
       }
       touches.set(e.pointerId, local(e))
-      if (active?.pointerType === 'pen') return
+      if (e.isPrimary) tap = { at: e.timeStamp, fingers: 0, moved: false, from: new Map() }
+      tap.fingers = Math.max(tap.fingers, touches.size)
+      tap.from.set(e.pointerId, local(e))
       if (touches.size === 2) {
         if (active && e.timeStamp - active.stroke.points[0][3] > 300) return
         discard()
@@ -765,7 +852,7 @@ export function createEngine(
         pinch = pinchState()
         twist = { from: view.angle, total: 0 }
       }
-      if (locked || touches.size > 1) return
+      if (locked || touches.size > 1 || penNear()) return
     } else {
       pinch = null
       if (active && !(e.pointerType === 'pen' && active.pointerType === 'touch')) return
@@ -820,12 +907,28 @@ export function createEngine(
     snapped = false
     hold(point[0], point[1])
     share([point[0], point[1]])
+    longPress(e, x, y)
     if (!fills) schedule()
   }
 
   const move = (e: PointerEvent) => {
-    if (touches.has(e.pointerId)) touches.set(e.pointerId, local(e))
+    if (e.pointerType === 'pen') penAt = performance.now()
+    if (touches.has(e.pointerId)) {
+      const now = local(e)
+      touches.set(e.pointerId, now)
+      const from = tap.from.get(e.pointerId)
+      if (from && Math.hypot(now.x - from.x, now.y - from.y) > 12) tap.moved = true
+    }
+    if (e.pointerId === active?.pointerId) {
+      const now = local(e)
+      if (Math.hypot(now.x - pressed.x, now.y - pressed.y) > 8) clearTimeout(press)
+    }
     if (pinch && touches.size >= 2) {
+      // Hold the page still until it is clear this is not a tap.
+      if (!tap.moved && e.timeStamp - tap.at < 300) {
+        pinch = pinchState()
+        return
+      }
       const next = pinchState()
       lead()
       let angle = view.angle
@@ -858,10 +961,23 @@ export function createEngine(
     hold(x, y)
     share([x, y])
     if (active.stroke.tool === 'smudge') smear()
-    else schedule()
+    else {
+      guess = ahead(active.stroke.points, (e.getPredictedEvents?.() ?? []).slice(0, 2).map(toPoint))
+      // A resting finger has no heading.
+      clearTimeout(guessTimer)
+      guessTimer = window.setTimeout(() => {
+        guess = []
+        schedule()
+      }, 60)
+      schedule()
+    }
   }
 
   const release = (e: PointerEvent) => {
+    if (e.pointerType === 'pen') {
+      penDown = false
+      penAt = performance.now()
+    }
     touches.delete(e.pointerId)
     if (touches.size < 2) pinch = null
   }
@@ -869,6 +985,11 @@ export function createEngine(
   // Fill happens on lift, so a pinch never leaves a fill behind.
   const up = (e: PointerEvent) => {
     release(e)
+    if (e.pointerType === 'touch' && !touches.size && !tap.moved && tap.fingers > 1 && e.timeStamp - tap.at < 300) {
+      if (tap.fingers === 2) undo()
+      else if (tap.fingers === 3) redo()
+      tap.fingers = 0
+    }
     if (e.pointerId === picking?.pointerId) {
       onEyedrop(sample(picking.x, picking.y))
       picking = null
@@ -883,6 +1004,7 @@ export function createEngine(
 
   const cancel = (e: PointerEvent) => {
     release(e)
+    tap.fingers = 0
     if (e.pointerId === active?.pointerId || e.pointerId === picking?.pointerId) discard()
   }
 
@@ -922,6 +1044,9 @@ export function createEngine(
     observer.disconnect()
     worker.terminate()
     clearTimeout(viewTimer)
+    clearTimeout(press)
+    clearTimeout(guessTimer)
+    cancelAnimationFrame(glide)
     cancelAnimationFrame(frame)
     cancelAnimationFrame(viewFrame)
   }
