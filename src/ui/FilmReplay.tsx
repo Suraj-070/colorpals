@@ -23,6 +23,7 @@ export function FilmReplay({ film, credit, studio: open, onClose }: { film: Film
   const [recording, setRecording] = useState(false)
   const [video, setVideo] = useState<File>()
   const [music, setMusic] = useState(true)
+  const [labels, setLabels] = useState(false) // title, names and logo on the video
   const [done, setDone] = useState(0) // how much of a recording is made, in percent
   const audio = useRef<AudioContext>(null)
   const recorded = useRef(false) // just recorded: rest on the finished page
@@ -43,7 +44,7 @@ export function FilmReplay({ film, credit, studio: open, onClose }: { film: Film
     let tick = 0
     let recorder: MediaRecorder | undefined
     let silence: (() => void) | undefined
-    createMovie(studio, film, credit, canvas.current!).then((movie) => {
+    createMovie(studio, film, credit, canvas.current!, labels).then((movie) => {
       if (stopped) return
       if (recorded.current) {
         recorded.current = false
@@ -94,7 +95,7 @@ export function FilmReplay({ film, credit, studio: open, onClose }: { film: Film
       silence?.()
       if (recorder?.state === 'recording') recorder.stop()
     }
-  }, [studio, film, run, recording, music]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [studio, film, run, recording, music, labels]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Phones get the share sheet (Instagram, TikTok, Photos); elsewhere it downloads.
   const share = async () => {
@@ -122,6 +123,7 @@ export function FilmReplay({ film, credit, studio: open, onClose }: { film: Film
       <div className="flex flex-wrap justify-center gap-2">
         <button className={button} disabled={recording || !studio} onClick={() => { sound(); setRun(run + 1) }}>Play again</button>
         <button className={button} disabled={recording} aria-pressed={music} onClick={() => { sound(); setMusic(!music); setVideo(undefined) }}>{music ? 'Music on' : 'Music off'}</button>
+        <button className={button} disabled={recording} aria-pressed={labels} onClick={() => { sound(); setLabels(!labels); setVideo(undefined) }}>{labels ? 'Name & logo on' : 'Name & logo off'}</button>
         {video ? (
           <button className={button} onClick={share}>Share video</button>
         ) : (

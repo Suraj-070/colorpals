@@ -77,7 +77,7 @@ function partWay(stroke: Stroke, far: number[], share: number): Point[] {
   return [...points.slice(0, i), [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k, a[3], a[4]]]
 }
 
-export async function createMovie(studio: Studio, film: Film, credit: Credit, canvas: HTMLCanvasElement) {
+export async function createMovie(studio: Studio, film: Film, credit: Credit, canvas: HTMLCanvasElement, labels = true) {
   const { width: W, height: H, res } = studio
   const strokes = film.strokes.filter((s) => s.tool !== 'clear')
   const front = layer(W * res, H * res)
@@ -97,7 +97,7 @@ export async function createMovie(studio: Studio, film: Film, credit: Credit, ca
 
   // Where the page sits in the frame.
   const fit = Math.min(1000 / W, 1420 / H)
-  const card = { x: Math.round((FRAME_W - W * fit) / 2), y: Math.round(220 + (1420 - H * fit) / 2), w: Math.round(W * fit), h: Math.round(H * fit) }
+  const card = { x: Math.round((FRAME_W - W * fit) / 2), y: Math.round(labels ? 220 + (1420 - H * fit) / 2 : (FRAME_H - H * fit) / 2), w: Math.round(W * fit), h: Math.round(H * fit) }
 
   // Everyone who painted, when it was more than one person.
   const painters = [...new Set([credit.by, ...credit.with])]
@@ -116,30 +116,32 @@ export async function createMovie(studio: Studio, film: Film, credit: Credit, ca
   backdrop.fillStyle = '#fff'
   backdrop.fillRect(card.x, card.y, card.w, card.h)
   backdrop.shadowColor = 'transparent'
-  backdrop.textAlign = 'center'
-  backdrop.textBaseline = 'middle'
-  backdrop.fillStyle = '#18172c'
-  backdrop.font = `800 60px ${FONT}`
-  backdrop.fillText(credit.title, FRAME_W / 2, 125, 980)
-  if (!together && credit.by !== 'You') {
-    backdrop.font = `500 42px ${FONT}`
-    backdrop.fillText(`by ${credit.by}`, FRAME_W / 2, 1720, 980)
-  }
-  // The brand: a little palette beside the name.
-  const mark = { x: FRAME_W / 2 - 135, y: 1840 }
-  backdrop.beginPath()
-  backdrop.roundRect(mark.x - 32, mark.y - 32, 64, 64, 20)
-  backdrop.fill()
-  DOTS.forEach((paint, i) => {
-    backdrop.fillStyle = paint
+  if (labels) {
+    backdrop.textAlign = 'center'
+    backdrop.textBaseline = 'middle'
+    backdrop.fillStyle = '#18172c'
+    backdrop.font = `800 60px ${FONT}`
+    backdrop.fillText(credit.title, FRAME_W / 2, 125, 980)
+    if (!together && credit.by !== 'You') {
+      backdrop.font = `500 42px ${FONT}`
+      backdrop.fillText(`by ${credit.by}`, FRAME_W / 2, 1720, 980)
+    }
+    // The brand: a little palette beside the name.
+    const mark = { x: FRAME_W / 2 - 135, y: 1840 }
     backdrop.beginPath()
-    backdrop.arc(mark.x + 17 * Math.cos((i * 2 * Math.PI) / 5 - Math.PI / 2), mark.y + 17 * Math.sin((i * 2 * Math.PI) / 5 - Math.PI / 2), 7.4, 0, Math.PI * 2)
+    backdrop.roundRect(mark.x - 32, mark.y - 32, 64, 64, 20)
     backdrop.fill()
-  })
-  backdrop.fillStyle = '#18172c'
-  backdrop.textAlign = 'left'
-  backdrop.font = `800 46px ${FONT}`
-  backdrop.fillText('ColorPals', mark.x + 48, mark.y + 2)
+    DOTS.forEach((paint, i) => {
+      backdrop.fillStyle = paint
+      backdrop.beginPath()
+      backdrop.arc(mark.x + 17 * Math.cos((i * 2 * Math.PI) / 5 - Math.PI / 2), mark.y + 17 * Math.sin((i * 2 * Math.PI) / 5 - Math.PI / 2), 7.4, 0, Math.PI * 2)
+      backdrop.fill()
+    })
+    backdrop.fillStyle = '#18172c'
+    backdrop.textAlign = 'left'
+    backdrop.font = `800 46px ${FONT}`
+    backdrop.fillText('ColorPals', mark.x + 48, mark.y + 2)
+  }
 
   // Finished paint is kept at the size it is shown, so each frame only copies it.
   const size = [Math.round(card.w), Math.round(card.h)] as const
@@ -355,7 +357,7 @@ export async function createMovie(studio: Studio, film: Film, credit: Credit, ca
       out.fillStyle = shine
       out.fillRect(card.x, card.y, card.w, card.h)
     }
-    if (together) {
+    if (together && labels) {
       out.drawImage(backdrop.canvas, 0, 1650, FRAME_W, 140, 0, 1650, FRAME_W, 140) // clear the old names
       names(who(stroke))
     }
