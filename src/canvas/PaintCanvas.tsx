@@ -155,7 +155,7 @@ export function PaintCanvas({ page, mode, onBack, onMode, room, onShare }: Props
     }
   }
   const optionsRef = useRef<Options>({ ...options, size: sizes[options.tool] })
-  optionsRef.current = { ...options, variant: variantOf(tool), tool, size: sizes[tool], opacity: easy ? 1 : options.opacity, smoothing: easy ? 0.5 : options.smoothing, inside: easy || options.inside, mirror: pro ? mirror : 0, snap: pro, rotate: !easy, lock: !easy && lock, back: pro && back, locked }
+  optionsRef.current = { ...options, variant: variantOf(tool), tool, size: sizes[tool], opacity: easy ? 1 : options.opacity, smoothing: easy ? 0.5 : options.smoothing, inside: easy || options.inside, mirror: pro ? mirror : 0, snap: pro, lock: !easy && lock, back: pro && back, locked }
 
   const [ready, setReady] = useState(false)
   const [preview, setPreview] = useState<number>() // on-screen brush width, while the size is changing

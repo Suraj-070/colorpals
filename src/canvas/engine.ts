@@ -32,7 +32,6 @@ export interface Options {
   snap?: boolean // Pro: hold still to straighten a line or circle
   back?: boolean // Pro: paint on the layer behind
   lock?: boolean // only change the colour the stroke starts on
-  rotate?: boolean // Pro: two fingers also turn the page
   locked?: boolean // the room host stopped painting; zoom and pan still work
 }
 
@@ -93,8 +92,7 @@ export function createEngine(
   let fit = 1
   let dpr = 1
   const touches = new Map<number, { x: number; y: number }>()
-  let pinch: { x: number; y: number; dist: number; angle: number } | null = null
-  let twist = { from: 0, total: 0 }
+  let pinch: { x: number; y: number; dist: number } | null = null
   let locked = false // after a pinch, no drawing until every finger lifts
   let frame = 0
   let viewFrame = 0
@@ -822,7 +820,7 @@ export function createEngine(
 
   const pinchState = () => {
     const [a, b] = [...touches.values()]
-    return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, dist: Math.hypot(a.x - b.x, a.y - b.y) || 1, angle: Math.atan2(b.y - a.y, b.x - a.x) }
+    return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, dist: Math.hypot(a.x - b.x, a.y - b.y) || 1 }
   }
 
   /** The paint under a spot, on one layer: the most solid pixel nearby, as grain leaves holes. */
@@ -945,7 +943,6 @@ export function createEngine(
         discard()
         locked = true
         pinch = pinchState()
-        twist = { from: view.angle, total: 0 }
       }
       if (locked || touches.size > 1 || penNear()) return
     } else {
@@ -1027,17 +1024,7 @@ export function createEngine(
       }
       const next = pinchState()
       lead()
-      let angle = view.angle
-      if (options.current.rotate) {
-        twist.total += Math.atan2(Math.sin(next.angle - pinch.angle), Math.cos(next.angle - pinch.angle))
-        // A small wobble while zooming does not turn the page; near upright it clicks into place.
-        if (Math.abs(twist.total) > 0.2) {
-          angle = twist.from + twist.total
-          const square = Math.round(angle / (Math.PI / 2)) * (Math.PI / 2)
-          if (Math.abs(angle - square) < 0.12) angle = square
-        }
-      }
-      zoom(next.dist / pinch.dist, pinch, next, angle)
+      zoom(next.dist / pinch.dist, pinch, next) // never turns: that is in the More menu
       pinch = next
       return
     }
