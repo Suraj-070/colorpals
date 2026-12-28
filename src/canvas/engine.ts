@@ -1,5 +1,6 @@
 import { toast } from '../ui/feedback'
 import { drawStroke } from '../drawing/brush'
+import { createChunks } from '../drawing/chunks'
 import { createWet } from '../drawing/wet'
 import type { Regions } from '../drawing/regions'
 import type { Point, Stroke } from '../drawing/types'
@@ -429,14 +430,18 @@ export function createEngine(
     liveCtx.globalAlpha = 1 // opacity is on the canvas, so the preview matches the result
     // Draw a little ahead of the finger to hide the delay. Never part of the saved stroke.
     const early = guess.length && !snapped && active.stroke.tool !== 'sticker' && active.stroke.tool !== 'fill' && active.stroke.tool !== 'gradient'
-    preview(liveCtx, early ? { ...active.stroke, points: [...active.stroke.points, ...guess] } : active.stroke)
+    preview(liveCtx, early ? { ...active.stroke, points: [...active.stroke.points, ...guess] } : active.stroke, mine)
     // Keep drying even while the finger rests.
     clearTimeout(liveTimer)
     if (wet.live(liveCtx, active.stroke)) liveTimer = window.setTimeout(schedule, 50)
   }
 
-  const preview = (ctx: CanvasRenderingContext2D, stroke: Stroke) => {
-    drawStroke(ctx, stroke, false)
+  // One for my stroke and one for each friend's.
+  const mine = createChunks()
+  const theirs = new Map<string, ReturnType<typeof createChunks>>()
+
+  const preview = (ctx: CanvasRenderingContext2D, stroke: Stroke, draw: ReturnType<typeof createChunks>) => {
+    draw(ctx, stroke)
     if (stroke.regionClip) clip(ctx, stroke.regionClip)
     if (stroke.lock) {
       ctx.globalCompositeOperation = 'destination-in'
@@ -460,13 +465,15 @@ export function createEngine(
     if (!othersCtx) return
     clear(othersCtx)
  
-    for (const { name, stroke: all, at, shown } of others.values()) {
+    for (const [userId, { name, stroke: all, at, shown }] of others) {
       const stroke = all && shown < all.points.length ? { ...all, points: all.points.slice(0, Math.max(1, Math.ceil(shown))) } : all
       if (stroke && stroke.tool !== 'fill' && stroke.tool !== 'gradient' && stroke.tool !== 'smudge') {
         clear(ghost)
         applyView(ghost)
         ghost.globalAlpha = 1
-        preview(ghost, stroke)
+        let draw = theirs.get(userId)
+        if (!draw) theirs.set(userId, (draw = createChunks()))
+        preview(ghost, stroke, draw)
         othersCtx.setTransform(1, 0, 0, 1, 0, 0)
         othersCtx.globalAlpha = stroke.opacity
         othersCtx.drawImage(ghost.canvas, 0, 0)
@@ -548,16 +555,58 @@ export function createEngine(
   }
 
   // Strokes arrive in server order. Mine that are still pending stay on top.
+  /** Where a stroke can change the picture: [left, top, right, bottom]. */
+  const reach = ({ tool, mirror, points, size }: Stroke) => {
+    if (mirror || tool === 'fill' || tool === 'gradient' || tool === 'clear' || tool === 'smudge') return [-Infinity, -Infinity, Infinity, Infinity]
+    const box = [Infinity, Infinity, -Infinity, -Infinity]
+    const pad = size * 1.3 // neon glows past its width
+    for (const [x, y] of points) {
+      box[0] = Math.min(box[0], x - pad)
+      box[1] = Math.min(box[1], y - pad)
+      box[2] = Math.max(box[2], x + pad)
+      box[3] = Math.max(box[3], y + pad)
+    }
+    return box
+  }
+  const touching = (a: number[], b: number[]) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
+  const seeThrough = (s: Stroke) => s.opacity < 1 || ['marker', 'watercolor', 'glitter', 'neon', 'shade', 'light', 'airbrush', 'smudge'].includes(s.tool)
+
+  // Repainting everything takes long enough to be felt, so it waits for a pause.
+  let settling = 0
+  const settle = () => {
+    clearTimeout(settling)
+    settling = window.setTimeout(() => {
+      if (destroyed) return
+      if (active || pending.size) return settle()
+      rebuild()
+    }, 1500)
+  }
+
+  /** A friend's stroke that came before mine were confirmed: it belongs underneath them. */
+  const slipUnder = (stroke: Stroke) => {
+    const mine = strokes.slice(strokes.length - pending.size)
+    strokes.splice(strokes.length - pending.size, 0, stroke)
+    draw(stroke)
+    if (!stroke.back && stroke.tool !== 'smudge' && stroke.tool !== 'clear') wet.cover(scratch.canvas)
+    // Only where they cross does the order show: paint those of mine on top again.
+    const area = reach(stroke)
+    const over = mine.filter((s) => (s.back ?? false) === (stroke.back ?? false) && touching(area, reach(s)))
+    for (const s of over) draw(s)
+    // See-through paint is now doubled a little where they cross: tidy that up later.
+    if (over.some(seeThrough)) settle()
+    bake()
+    renderView()
+    onPainted?.()
+  }
+
   const receive = (stroke: Stroke) => {
     const theirs = others.get(stroke.userId)
     if (theirs && theirs.stroke?.id === stroke.id) theirs.stroke = null
     locks.delete(stroke.id)
     if (pending.delete(stroke.id)) bake()
     else if (!strokes.some((s) => s.id === stroke.id)) {
-      if (pending.size) {
-        strokes.splice(strokes.length - pending.size, 0, localise(stroke))
-        rebuild()
-      } else {
+      if (pending.size) slipUnder(localise(stroke))
+      else {
         add(localise(stroke), true)
         renderView()
       }
@@ -601,6 +650,7 @@ export function createEngine(
 
   const onLeft = (userId: string) => {
     others.delete(userId)
+    theirs.delete(userId)
     renderOthers()
   }
 

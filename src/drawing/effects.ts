@@ -14,13 +14,20 @@ export function randomFrom(seed: number) {
   }
 }
 
+/** Where a walk along a stroke has got to, so it can carry on as the stroke grows. */
+export interface Walk {
+  x: number
+  y: number
+  left: number
+  next: number // the first point not walked yet
+}
+
 /** Call fn at even steps along the stroke, with the direction of travel. */
-export function along(points: Point[], step: number, fn: (x: number, y: number, angle: number) => void) {
-  let [x, y] = points[0]
-  fn(x, y, 0)
-  let left = step
-  for (let i = 1; i < points.length; i++) {
-    const [nx, ny] = points[i]
+export function walk(points: Point[], step: number, fn: (x: number, y: number, angle: number) => void, from?: Walk, end = points.length): Walk {
+  let { x, y, left, next } = from ?? { x: points[0][0], y: points[0][1], left: step, next: 1 }
+  if (!from) fn(x, y, 0)
+  for (; next < end; next++) {
+    const [nx, ny] = points[next]
     let length = Math.hypot(nx - x, ny - y)
     const angle = Math.atan2(ny - y, nx - x)
     while (length >= left) {
@@ -34,7 +41,10 @@ export function along(points: Point[], step: number, fn: (x: number, y: number, 
     x = nx
     y = ny
   }
+  return { x, y, left, next }
 }
+
+export const along = (points: Point[], step: number, fn: (x: number, y: number, angle: number) => void) => void walk(points, step, fn)
 
 function line(points: Point[]) {
   const path = new Path2D()
@@ -89,6 +99,127 @@ function bands(ctx: CanvasRenderingContext2D, color: (i: number) => string) {
   return gradient
 }
 
+/** Specks laid along a stroke. `draws` is how many random numbers each step uses. */
+interface Layer {
+  seed: number
+  draws: number
+  step: (s: Stroke) => number
+  paint: (ctx: CanvasRenderingContext2D, s: Stroke, random: () => number, dots: [number, number][]) => void
+}
+
+/** One watercolour blob; uneven sizes make a ragged wet edge. */
+const blob = (path: Path2D, s: Stroke, random: () => number, x: number, y: number) => {
+  const r = (s.size / 2) * (0.85 + random() * 0.3)
+  path.moveTo(x + r, y)
+  path.arc(x, y, r, 0, Math.PI * 2)
+}
+
+// The two brushes that lay thousands of specks, split so a growing stroke only adds new ones.
+export const GRAINY: Record<'glitter' | 'watercolor', {
+  before?: (ctx: CanvasRenderingContext2D, s: Stroke, points: Point[]) => void
+  after?: (ctx: CanvasRenderingContext2D, s: Stroke, points: Point[], area?: Path2D) => void
+  layers: (Layer & { add: typeof blob })[] | Layer[]
+}> & { watercolor: { layers: (Layer & { add: typeof blob })[] } } = {
+  watercolor: {
+    layers: [
+      {
+        seed: 0,
+        draws: 1,
+        step: (s) => s.size / 6,
+        add: blob,
+        paint(ctx, s, random, dots) {
+          const path = new Path2D()
+          for (const [x, y] of dots) blob(path, s, random, x, y)
+          ctx.fillStyle = s.color
+          ctx.fill(path)
+        },
+      },
+    ],
+    // Pigment gathers at the edge: thin out the middle, then add paper mottling.
+    after(ctx, s, points, area) {
+      ctx.globalCompositeOperation = 'destination-out'
+      stroke(ctx, line(points), '#000', s.size * 0.6, 0.3)
+      ctx.fillStyle = paperHollows()
+      ctx.globalAlpha = 0.3
+      if (area) ctx.fill(area)
+      else {
+        // Only for a layer holding nothing but this stroke.
+        const xs = points.map((p) => p[0])
+        const ys = points.map((p) => p[1])
+        const [x, y] = [Math.min(...xs) - s.size, Math.min(...ys) - s.size]
+        ctx.fillRect(x, y, Math.max(...xs) + s.size - x, Math.max(...ys) + s.size - y)
+      }
+    },
+  },
+  glitter: {
+    // A glowing band: many faint passes, each narrower, so the edge fades smoothly.
+    before(ctx, s, points) {
+      const path = line(points)
+      for (let i = 0; i < 8; i++) stroke(ctx, path, s.color, s.size * (1.16 - i * 0.075), 0.17)
+      stroke(ctx, path, mix(s.color, 255, 0.5), s.size * 0.25, 0.2)
+    },
+    layers: [
+      // Fine flakes in shades of the colour, thickest along the middle.
+      {
+        seed: 0,
+        draws: 36,
+        step: (s) => s.size / 12,
+        paint(ctx, { size, color }, random, dots) {
+          const tones = [mix(color, 0, 0.25), mix(color, 255, 0.35), mix(color, 255, 0.7), '#ffffff']
+          const flakes = tones.map(() => new Path2D())
+          for (const [x, y] of dots)
+            for (let i = 0; i < 6; i++) {
+              const turn = random() * Math.PI * 2
+              const away = (random() + random()) * size * 0.27
+              const r = size * (0.018 + random() ** 3 * 0.055)
+              const flake = flakes[Math.floor(random() * tones.length)]
+              const cx = x + Math.cos(turn) * away
+              const cy = y + Math.sin(turn) * away
+              const tilt = random() * Math.PI
+              const dx = Math.cos(tilt) * r
+              const dy = Math.sin(tilt) * r
+              flake.moveTo(cx + dx, cy + dy)
+              flake.lineTo(cx - dy * 0.6, cy + dx * 0.6)
+              flake.lineTo(cx - dx, cy - dy)
+              flake.lineTo(cx + dy * 0.6, cy - dx * 0.6)
+              flake.closePath()
+            }
+          ctx.globalAlpha = 0.95
+          flakes.forEach((flake, i) => {
+            ctx.fillStyle = tones[i]
+            ctx.fill(flake)
+          })
+        },
+      },
+      // A few bright twinkles: a halo with a four-pointed star.
+      {
+        seed: 1,
+        draws: 3,
+        step: (s) => s.size * 0.7,
+        paint(ctx, { size }, chance, dots) {
+          const halo = dab('#ffffff')
+          ctx.fillStyle = '#ffffff'
+          for (const [x, y] of dots) {
+            const cx = x + (chance() - 0.5) * size * 0.7
+            const cy = y + (chance() - 0.5) * size * 0.7
+            const r = size * (0.09 + chance() ** 2 * 0.2)
+            ctx.globalAlpha = 0.55
+            ctx.drawImage(halo, cx - r, cy - r, r * 2, r * 2)
+            ctx.globalAlpha = 1
+            ctx.beginPath()
+            ctx.moveTo(cx, cy - r)
+            ctx.quadraticCurveTo(cx, cy, cx + r, cy)
+            ctx.quadraticCurveTo(cx, cy, cx, cy + r)
+            ctx.quadraticCurveTo(cx, cy, cx - r, cy)
+            ctx.quadraticCurveTo(cx, cy, cx, cy - r)
+            ctx.fill()
+          }
+        },
+      },
+    ],
+  },
+}
+
 const DRAW = {
   shade(ctx: CanvasRenderingContext2D, s: Stroke, points: Point[]) {
     soft(ctx, s, points, '#000000')
@@ -128,77 +259,22 @@ const DRAW = {
     along(points, s.size / 9, (x, y) => ctx.drawImage(sprite, x - s.size / 2, y - s.size / 2, s.size, s.size))
   },
   watercolor(ctx: CanvasRenderingContext2D, s: Stroke, points: Point[]) {
+    const [wash] = GRAINY.watercolor.layers
     const random = randomFrom(s.seed)
-    // Uneven blobs make a ragged wet edge.
-    const wash = new Path2D()
-    along(points, s.size / 6, (x, y) => {
-      const r = (s.size / 2) * (0.85 + random() * 0.3)
-      wash.moveTo(x + r, y)
-      wash.arc(x, y, r, 0, Math.PI * 2)
-    })
+    const path = new Path2D()
+    along(points, wash.step(s), (x, y) => wash.add(path, s, random, x, y))
     ctx.fillStyle = s.color
-    ctx.fill(wash)
-    // Pigment gathers at the edge: thin out the middle, then add paper mottling.
-    ctx.globalCompositeOperation = 'destination-out'
-    stroke(ctx, line(points), '#000', s.size * 0.6, 0.3)
-    ctx.fillStyle = paperHollows()
-    ctx.globalAlpha = 0.3
-    ctx.fill(wash)
+    ctx.fill(path)
+    GRAINY.watercolor.after!(ctx, s, points, path)
   },
   glitter(ctx: CanvasRenderingContext2D, s: Stroke, points: Point[]) {
-    const { size, color } = s
-    // A glowing band: many faint passes, each narrower, so the edge fades smoothly.
-    const path = line(points)
-    for (let i = 0; i < 8; i++) stroke(ctx, path, color, size * (1.16 - i * 0.075), 0.17)
-    stroke(ctx, path, mix(color, 255, 0.5), size * 0.25, 0.2)
-
-    // Fine flakes in shades of the colour, thickest along the middle.
-    const random = randomFrom(s.seed)
-    const tones = [mix(color, 0, 0.25), mix(color, 255, 0.35), mix(color, 255, 0.7), '#ffffff']
-    const flakes = tones.map(() => new Path2D())
-    along(points, size / 12, (x, y) => {
-      for (let i = 0; i < 6; i++) {
-        const turn = random() * Math.PI * 2
-        const away = (random() + random()) * size * 0.27
-        const r = size * (0.018 + random() ** 3 * 0.055)
-        const flake = flakes[Math.floor(random() * tones.length)]
-        const cx = x + Math.cos(turn) * away
-        const cy = y + Math.sin(turn) * away
-        const tilt = random() * Math.PI
-        const dx = Math.cos(tilt) * r
-        const dy = Math.sin(tilt) * r
-        flake.moveTo(cx + dx, cy + dy)
-        flake.lineTo(cx - dy * 0.6, cy + dx * 0.6)
-        flake.lineTo(cx - dx, cy - dy)
-        flake.lineTo(cx + dy * 0.6, cy - dx * 0.6)
-        flake.closePath()
-      }
-    })
-    ctx.globalAlpha = 0.95
-    flakes.forEach((flake, i) => {
-      ctx.fillStyle = tones[i]
-      ctx.fill(flake)
-    })
-
-    // A few bright twinkles: a halo with a four-pointed star.
-    const chance = randomFrom(s.seed + 1)
-    const halo = dab('#ffffff')
-    ctx.fillStyle = '#ffffff'
-    along(points, size * 0.7, (x, y) => {
-      const cx = x + (chance() - 0.5) * size * 0.7
-      const cy = y + (chance() - 0.5) * size * 0.7
-      const r = size * (0.09 + chance() ** 2 * 0.2)
-      ctx.globalAlpha = 0.55
-      ctx.drawImage(halo, cx - r, cy - r, r * 2, r * 2)
-      ctx.globalAlpha = 1
-      ctx.beginPath()
-      ctx.moveTo(cx, cy - r)
-      ctx.quadraticCurveTo(cx, cy, cx + r, cy)
-      ctx.quadraticCurveTo(cx, cy, cx, cy + r)
-      ctx.quadraticCurveTo(cx, cy, cx - r, cy)
-      ctx.quadraticCurveTo(cx, cy, cx, cy - r)
-      ctx.fill()
-    })
+    GRAINY.glitter.before!(ctx, s, points)
+    for (const layer of GRAINY.glitter.layers) {
+      const random = randomFrom(s.seed + layer.seed)
+      const dots: [number, number][] = []
+      along(points, layer.step(s), (x, y) => dots.push([x, y]))
+      layer.paint(ctx, s, random, dots)
+    }
   },
   pattern(ctx: CanvasRenderingContext2D, s: Stroke, points: Point[]) {
     ctx.globalAlpha = 1

@@ -95,6 +95,9 @@ export function createWet(res: number, pageW: number, pageH: number, redraw: () 
     return ctx
   }
 
+  // The shine costs more as a stroke grows, so while painting it is refreshed a few times a second.
+  let shine: { id: string; box: Box; canvas: HTMLCanvasElement; until: number } | null = null
+
   const tick = () => {
     timer = 0
     list = list.filter((w) => age(w.stroke, w.shift) < DRY_MS)
@@ -106,10 +109,16 @@ export function createWet(res: number, pageW: number, pageH: number, redraw: () 
     /** While painting: ctx holds only this stroke, in page coordinates. Returns true while wet. */
     live(ctx: CanvasRenderingContext2D, stroke: Stroke) {
       if (still || !isWet(stroke) || age(stroke, 0) >= DRY_MS) return false
-      const box = boxOf(stroke)
-      if (box.w <= 0 || box.h <= 0) return false
+      const now = performance.now()
+      if (shine?.id !== stroke.id || now >= shine.until) {
+        const box = boxOf(stroke)
+        if (box.w <= 0 || box.h <= 0) return false
+        const made = layer(stroke, box, 0).canvas
+        shine = { id: stroke.id, box, canvas: made, until: now + Math.max(120, (performance.now() - now) * 8) }
+      }
+      const { box } = shine
       ctx.globalCompositeOperation = 'source-atop' // stays on the paint
-      ctx.drawImage(layer(stroke, box, 0).canvas, box.x, box.y, box.w, box.h)
+      ctx.drawImage(shine.canvas, box.x, box.y, box.w, box.h)
       ctx.globalCompositeOperation = 'source-over'
       return true
     },
