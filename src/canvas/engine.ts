@@ -12,6 +12,7 @@ import { smudge } from '../drawing/smudge'
 import { lockMask } from '../drawing/lock'
 import { ahead } from '../drawing/predict'
 import { paperPattern, type Texture } from '../drawing/texture'
+import type { Studio } from '../drawing/movie'
 
 const RES = 2 // paint bitmap pixels per page pixel
 const UNDO_LIMIT = 30
@@ -80,6 +81,9 @@ export function createEngine(
   let backLayer: { bitmap: CanvasRenderingContext2D; base: CanvasRenderingContext2D } | null = null
   const behind = () => (backLayer ??= { bitmap: offscreen(PAGE_W * RES, PAGE_H * RES), base: offscreen(PAGE_W * RES, PAGE_H * RES) })
   let based = false // older paint came back from storage
+  // For the time-lapse: strokes from earlier visits that are already in base.
+  let past: Stroke[] = []
+  let origin: { front?: Blob | null; back?: Blob | null } | undefined
   let seed: ImageBitmap | null = null // brought into the room by its host
   let seedBack: ImageBitmap | null = null
   let active: { pointerId: number; pointerType: string; stroke: Stroke } | null = null
@@ -125,6 +129,8 @@ export function createEngine(
     if (image) base.drawImage(image, 0, 0)
     bitmap.drawImage(base.canvas, 0, 0)
     baseBlob = art.base
+    past = art.earlier ?? []
+    origin = art.start ?? (!art.earlier && (art.base || art.back) ? { front: art.base, back: art.back } : undefined)
     based = !!image || !!behindImage
     if (behindImage) {
       behind().base.drawImage(behindImage, 0, 0)
@@ -324,19 +330,6 @@ export function createEngine(
   }
 
   let onPainted: (() => void) | undefined
-  /** A small copy of the picture as it is now. */
-  const snapshot = () => {
-    const k = 540 / Math.max(PAGE_W, PAGE_H)
-    const out = offscreen(Math.round(PAGE_W * k), Math.round(PAGE_H * k))
-    out.scale(k, k)
-    out.fillStyle = '#fff'
-    out.fillRect(0, 0, PAGE_W, PAGE_H)
-    if (photo) out.drawImage(photo, 0, 0, PAGE_W, PAGE_H)
-    compose(out)
-    drawLines(out)
-    return new Promise<Blob | null>((resolve) => out.canvas.toBlob(resolve, 'image/jpeg', 0.8))
-  }
-
   const add = (stroke: Stroke, fresh = false) => {
     draw(stroke)
     if (stroke.tool === 'clear') wet.clear()
@@ -357,6 +350,10 @@ export function createEngine(
     if (room) return // the server holds room paintings
     // Capture both now, so the saved pair always matches.
     const recent = strokes.slice(baked)
+    let earlier = [...past, ...strokes.slice(0, baked)]
+    const cleared = earlier.map((s) => s.tool).lastIndexOf('clear')
+    if (cleared >= 0) earlier = earlier.slice(cleared + 1)
+    const start = cleared >= 0 ? undefined : origin
     const encoded =
       baseBlob !== undefined
         ? Promise.resolve(baseBlob)
@@ -371,7 +368,7 @@ export function createEngine(
         const blob = await encoded
         const back = await encodedBack
         if (at === baked) [baseBlob, backBlob] = [blob, back]
-        await saveArtwork(page.id, { base: blob, back, strokes: recent })
+        await saveArtwork(page.id, { base: blob, back, strokes: recent, earlier, start })
       })
       .catch((error) => console.warn('Autosave failed', error))
   }
@@ -699,8 +696,8 @@ export function createEngine(
   }
 
   let grain: Texture = 'white'
-  const texture = (ctx: CanvasRenderingContext2D) => {
-    const pattern = paperPattern(grain)
+  const texture = (ctx: CanvasRenderingContext2D, paper = grain) => {
+    const pattern = paperPattern(paper)
     if (!pattern) return
     ctx.save()
     ctx.globalCompositeOperation = 'multiply'
@@ -1150,7 +1147,26 @@ export function createEngine(
   // Is there anything on the page to call finished?
   const hasPaint = () => !!regions && strokes[strokes.length - 1]?.tool !== 'clear' && (strokes.length > 0 || based || !!seed || !!seedBack)
 
-  return { undo, redo, clear: clearPage, exportPNG, hasPaint, setPaper, destroy, snapshot, follow, straighten, turnPage,
+  /** Everything since the page was last cleared, for the time-lapse. */
+  const history = () => {
+    const all = [...past, ...strokes]
+    const cleared = all.map((s) => s.tool).lastIndexOf('clear')
+    const seeded = page.paint || page.paintBack ? { front: page.paint, back: page.paintBack } : undefined
+    return { strokes: all.slice(cleared + 1), start: cleared >= 0 ? undefined : room ? seeded : origin }
+  }
+  const studio = (): Studio => ({
+    width: PAGE_W,
+    height: PAGE_H,
+    res: RES,
+    paint: paintStroke,
+    clip,
+    mask: (label) => ({ canvas: regionMask(label), x: regions!.boxes[label][0], y: regions!.boxes[label][1] }),
+    lines: drawLines,
+    texture: (ctx, paper) => texture(ctx, paper),
+    photo: () => photo,
+  })
+
+  return { undo, redo, clear: clearPage, exportPNG, hasPaint, setPaper, destroy, history, studio, follow, straighten, turnPage,
     watch: (painted: () => void, unfollowed: () => void) => {
       onPainted = painted
       onUnfollow = unfollowed

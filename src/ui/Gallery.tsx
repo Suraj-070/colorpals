@@ -4,6 +4,7 @@ import type { Work } from '../storage/db'
 import { myWorks, removeWork, syncWorks } from '../storage/works'
 import { Avatar } from './Avatar'
 import { Replay } from './Replay'
+import { FilmReplay } from './FilmReplay'
 import { Icon } from './Icons'
 import { ask, toast } from './feedback'
 
@@ -16,6 +17,7 @@ export function Gallery({ onOpen, onLoad }: { onOpen: (id: string) => void; onLo
   const [posts, setPosts] = useState<Post[]>([])
   const [open, setOpen] = useState<Post>()
   const [replay, setReplay] = useState<Blob[]>()
+  const [film, setFilm] = useState<Work>()
 
   const [round, setRound] = useState(0) // reload after syncing or signing in
   const account = useSyncExternalStore(watchAccount, () => savedAccount()?.id ?? '')
@@ -87,6 +89,7 @@ export function Gallery({ onOpen, onLoad }: { onOpen: (id: string) => void; onLo
         <p className="card p-8 text-center text-sm text-neutral-500">Finish a painting and tap Done to show it here.</p>
       )}
       {replay && <Replay frames={replay} onClose={() => setReplay(undefined)} />}
+      {film?.film && <FilmReplay film={film.film} credit={film} onClose={() => setFilm(undefined)} />}
       {open && (
         <div role="dialog" aria-modal="true" aria-label={open.title} className="fixed inset-0 z-30 flex items-center justify-center bg-neutral-900/70 p-3 backdrop-blur-sm" onClick={() => setOpen(undefined)}>
           <article className="sheet flex max-h-full w-full max-w-md flex-col overflow-hidden rounded-3xl bg-white shadow-xl" onClick={(e) => e.stopPropagation()}>
@@ -106,7 +109,8 @@ export function Gallery({ onOpen, onLoad }: { onOpen: (id: string) => void; onLo
               </p>
               <div className="flex flex-wrap gap-2">
                 <button className={`btn btn-primary flex-1`} onClick={() => share(open)}>Share or download</button>
-                {open.frames && open.frames.length > 1 && (
+                {open.film && <button className={button} onClick={() => setFilm(open)}>Replay</button>}
+                {!open.film && open.frames && open.frames.length > 1 && (
                   <button className={button} onClick={() => setReplay(open.frames)}>Replay</button>
                 )}
                 {open.pageId && !open.id.startsWith('room:') && (

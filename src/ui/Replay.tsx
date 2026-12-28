@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { toast } from './feedback'
 
-const FRAME_MS = 130
-const HOLD = 12 // frames the finished picture stays
+const PLAY_MS = 15000 // aim for the whole painting, within the step limits below
+const HOLD_MS = 1800 // the finished picture stays
 
 /** Plays a painting's snapshots, and can save them as a video. */
 export function Replay({ frames, onClose }: { frames: Blob[]; onClose: () => void }) {
@@ -13,18 +13,42 @@ export function Replay({ frames, onClose }: { frames: Blob[]; onClose: () => voi
 
   useEffect(() => {
     let stopped = false
-    let timer = 0
+    let tick = 0
     let recorder: MediaRecorder | undefined
-    Promise.all(frames.map((f) => createImageBitmap(f))).then((pictures) => {
+    /** Calls `paint` on every screen frame for `ms`, with how far along it is (0 to 1). */
+    const animate = (ms: number, paint: (done: number) => void) =>
+      new Promise<void>((resolve) => {
+        const start = performance.now()
+        const step = () => {
+          if (stopped) return
+          const done = Math.min(1, (performance.now() - start) / ms)
+          paint(done)
+          if (done < 1) tick = requestAnimationFrame(step)
+          else resolve()
+        }
+        step()
+      })
+
+    const play = async () => {
+      // The newest snapshot sets the size: older ones may be smaller.
+      const newest = await createImageBitmap(frames[frames.length - 1])
+      // Only two are decoded at a time, so long replays don't run a phone out of memory.
+      let shown = await createImageBitmap(frames[0])
       if (stopped) return
       const el = canvas.current!
-      el.width = pictures[0].width
-      el.height = pictures[0].height
+      el.width = newest.width
+      el.height = newest.height
+      newest.close()
       const ctx = el.getContext('2d')!
-      ctx.drawImage(pictures[0], 0, 0)
+      ctx.imageSmoothingQuality = 'high'
+      const draw = (picture: ImageBitmap, alpha = 1) => {
+        ctx.globalAlpha = alpha
+        ctx.drawImage(picture, 0, 0, el.width, el.height)
+      }
+      draw(shown)
       if (saving) {
         const type = ['video/mp4', 'video/webm'].find((t) => MediaRecorder.isTypeSupported(t))
-        recorder = new MediaRecorder(el.captureStream(30), type ? { mimeType: type } : undefined)
+        recorder = new MediaRecorder(el.captureStream(30), { ...(type && { mimeType: type }), videoBitsPerSecond: 8_000_000 })
         const parts: Blob[] = []
         recorder.ondataavailable = (e) => parts.push(e.data)
         recorder.onstop = () => {
@@ -40,18 +64,25 @@ export function Replay({ frames, onClose }: { frames: Blob[]; onClose: () => voi
         }
         recorder.start()
       }
-      let i = 0
-      timer = window.setInterval(() => {
-        ctx.drawImage(pictures[Math.min(i, pictures.length - 1)], 0, 0)
-        if (++i >= pictures.length + HOLD) {
-          clearInterval(timer)
-          recorder?.stop()
-        }
-      }, FRAME_MS)
-    }, () => toast('Could not play the replay.'))
+      const stepMs = Math.min(280, Math.max(120, PLAY_MS / Math.max(1, frames.length - 1)))
+      for (const frame of frames.slice(1)) {
+        const next = await createImageBitmap(frame)
+        if (stopped) return
+        // Each snapshot fades into the next, so paint flows in instead of jumping.
+        await animate(stepMs, (done) => {
+          draw(shown)
+          draw(next, done)
+        })
+        shown.close()
+        shown = next
+      }
+      await animate(HOLD_MS, () => draw(shown)) // keeps drawing so the video gets the ending
+      recorder?.stop()
+    }
+    play().catch(() => toast('Could not play the replay.'))
     return () => {
       stopped = true
-      clearInterval(timer)
+      cancelAnimationFrame(tick)
       if (recorder?.state === 'recording') recorder.stop()
     }
   }, [frames, run, saving])

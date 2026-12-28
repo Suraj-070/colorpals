@@ -45,7 +45,7 @@ export function artistName() {
   return account?.name ?? nickname ?? account?.id.split('@')[0] ?? 'You'
 }
 
-export async function keepWork(picture: Blob, pageId: string, room?: { id: string; me: string; others: string[] }, frames?: Blob[]) {
+export async function keepWork(picture: Blob, pageId: string, room?: { id: string; me: string; others: string[] }, film?: Work['film']) {
   const image = await createImageBitmap(picture)
   const k = Math.min(1, SIDE / Math.max(image.width, image.height))
   const small = canvasOf(image.width * k, image.height * k)
@@ -59,7 +59,7 @@ export async function keepWork(picture: Blob, pageId: string, room?: { id: strin
     image: await toBlob(small, 'image/jpeg'),
     by: room?.me ?? artistName(),
     with: room?.others ?? [],
-    frames,
+    film,
   })
   syncWorks().catch(() => {}) // offline: it goes up next time
 }
@@ -90,7 +90,7 @@ async function sync() {
     if (work.owner && !there) {
       await deleteWork(work.id) // deleted on another device
     } else if (!there || work.at > there.at) {
-      const { image, frames, owner, ...fields } = work
+      const { image, frames, film, owner, ...fields } = work
       await call('/works', 'PUT', { ...fields, image: await base64(image) }, token)
       await saveWork({ ...work, owner: me })
     } else if (!work.owner) await saveWork({ ...work, owner: me })

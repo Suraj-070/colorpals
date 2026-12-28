@@ -1,11 +1,14 @@
 import type { Ink } from '../note/ink'
 import type { PaperStyle } from '../note/paper'
 import type { Stroke } from '../drawing/types'
+import type { Film } from '../drawing/movie'
 
 export interface Artwork {
   base: Blob | null // paint too old to undo
   back?: Blob | null // the same, for the layer behind
   strokes: Stroke[] // replayed on top, still undoable
+  earlier?: Stroke[] // already in base; kept for the time-lapse
+  start?: { front?: Blob | null; back?: Blob | null } // paint from before strokes were kept
 }
 
 export interface Photo {
@@ -68,12 +71,9 @@ export interface Work {
   by: string
   with: string[] // others in the room, if painted together
   owner?: string // the account it has been synced to
-  frames?: Blob[] // time-lapse, kept on this device only
+  frames?: Blob[] // older time-lapses: snapshots, kept on this device only
+  film?: Film // the time-lapse as strokes, kept on this device only
 }
 export const saveWork = (work: Work) => run('readwrite', (s) => s.put(work, work.id), 'works')
 export const loadWorks = () => run<Work[]>('readonly', (s) => s.getAll() as IDBRequest<Work[]>, 'works')
 export const deleteWork = (id: string) => run('readwrite', (s) => s.delete(id), 'works')
-
-// Small snapshots of a painting as it grew, for the replay.
-export const loadFrames = (page: string) => run<Blob[] | undefined>('readonly', (s) => s.get(page), 'frames')
-export const saveFrames = (page: string, frames: Blob[]) => run('readwrite', (s) => s.put(frames, page), 'frames')

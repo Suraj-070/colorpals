@@ -18,8 +18,9 @@ import { ToolDrawer, toolsFor } from '../ui/ToolDrawer'
 import { ToolExtras } from '../ui/ToolExtras'
 import { createEngine, type Engine, type Options } from './engine'
 import { artistName, keepWork, newWork } from '../storage/works'
-import { loadFrames, saveFrames } from '../storage/db'
-import { Replay } from '../ui/Replay'
+import { FilmReplay } from '../ui/FilmReplay'
+import type { Credit, Film } from '../drawing/movie'
+import { PAGES } from '../pages/pages'
 import { MyBrushes } from '../ui/MyBrushes'
 import { Reference } from '../ui/Reference'
 
@@ -129,8 +130,7 @@ export function PaintCanvas({ page, mode, onBack, onMode, room, onShare }: Props
   const [mirror, setMirror] = useState(0)
   const [back, setBack] = useState(false) // Pro: painting on the layer behind
   const [followed, setFollowed] = useState<string>() // userId
-  const [replay, setReplay] = useState<Blob[]>()
-  const frames = useRef<Blob[]>([])
+  const [replay, setReplay] = useState<{ film: Film; credit: Credit }>()
   const [lock, setLock] = useState(false) // only change the colour a stroke starts on
   const [brushes, setBrushes] = useState(false)
   const [reference, setReference] = useState<string>() // object URL of the pinned picture
@@ -178,26 +178,9 @@ export function PaintCanvas({ page, mode, onBack, onMode, room, onShare }: Props
       setReady(true)
       showTip()
     })
-    // Snapshots for the replay: at most one each second or so, thinned when there are many.
     const made = engine.current
-    frames.current = []
-    let timer = 0
-    let gone = false
-    const before = room ? Promise.resolve(undefined) : loadFrames(page.id).catch(() => undefined)
-    before.then((saved) => (frames.current = [...(saved ?? []), ...frames.current]))
-    const capture = async () => {
-      timer = 0
-      const frame = await made.snapshot()
-      if (!frame || gone) return
-      let list = [...frames.current, frame]
-      if (list.length > 120) list = list.filter((_, i) => i % 2 === 0 || i === list.length - 1)
-      frames.current = list
-      if (!room) saveFrames(page.id, list).catch(() => {})
-    }
-    made.watch(() => (timer ||= window.setTimeout(capture, 900)), () => setFollowed(undefined))
+    made.watch(() => {}, () => setFollowed(undefined))
     return () => {
-      gone = true
-      clearTimeout(timer)
       made.destroy()
     }
   }, [page, setRecent, room])
@@ -226,9 +209,24 @@ export function PaintCanvas({ page, mode, onBack, onMode, room, onShare }: Props
     if (!(await ask('Clear the whole page? You can undo this.', 'Clear'))) return
     // The next painting on this page is a new one; a finished one stays in the gallery.
     newWork(page.id)
-    frames.current = []
-    saveFrames(page.id, []).catch(() => {})
     engine.current?.clear()
+  }
+
+  // The painting as strokes, with who made it, for the time-lapse.
+  const film = (): Film => {
+    const { paint: _, paintBack: __, ...sheet } = page
+    const names = room && Object.fromEntries([...company.current.others, ...(status ? [[status.me, company.current.me] as const] : [])])
+    return { page: sheet, ...engine.current!.history(), names: names || undefined, paper: pro ? paper : 'white' }
+  }
+  const credit = (): Credit => ({
+    title: PAGES.find((p) => p.id === page.id)?.title ?? (page as { title?: string }).title ?? 'My painting',
+    by: (room && company.current.me) || artistName(),
+    with: room ? [...new Set(company.current.others.values())] : [],
+  })
+  const watch = () => {
+    const made = film()
+    if (!made.strokes.length) return toast('Paint a few strokes first.')
+    setReplay({ film: made, credit: credit() })
   }
 
   // Only finished pictures go to the gallery.
@@ -239,8 +237,7 @@ export function PaintCanvas({ page, mode, onBack, onMode, room, onShare }: Props
       const picture = await made.exportPNG()
       if (!picture) throw new Error('No picture')
       const names = room && { id: room.id, me: company.current.me || artistName(), others: [...company.current.others.values()] }
-      const last = await made.snapshot()
-      await keepWork(picture, page.id, names, last ? [...frames.current, last] : frames.current)
+      await keepWork(picture, page.id, names, film())
       toast('Finished! Added to your gallery.')
     } catch {
       toast('Could not add it to your gallery.')
@@ -265,7 +262,7 @@ export function PaintCanvas({ page, mode, onBack, onMode, room, onShare }: Props
   const icon = easy ? 'h-6 w-6' : 'h-5 w-5'
   const more = [
     ...(pro ? [{ label: `Paper: ${TEXTURES[paper]}`, icon: <Icon name="lines" />, onClick: nextPaper }] : []),
-    { label: 'Time-lapse replay', icon: <Icon name="redo" />, onClick: () => (frames.current.length > 1 ? setReplay([...frames.current]) : toast('Paint a few strokes first.')) },
+    { label: 'Time-lapse replay', icon: <Icon name="redo" />, onClick: watch },
     ...(!easy
       ? [
           { label: 'Reference picture', icon: <Icon name="lines" />, onClick: () => referenceInput.current?.click() },
@@ -453,7 +450,7 @@ export function PaintCanvas({ page, mode, onBack, onMode, room, onShare }: Props
             Following {status.people.find((p) => p.userId === followed)?.name ?? 'friend'} · Stop
           </button>
         )}
-        {replay && <Replay frames={replay} onClose={() => setReplay(undefined)} />}
+        {replay && <FilmReplay {...replay} studio={engine.current?.studio()} onClose={() => setReplay(undefined)} />}
         {status?.gone && (
           <div role="alert" className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/50 text-white">
             <p className="px-6 text-center">{status.gone}</p>
